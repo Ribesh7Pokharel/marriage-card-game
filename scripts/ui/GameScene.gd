@@ -29,16 +29,16 @@ extends Node2D
 
 # Table center
 @onready var status_label  : Label  = $UI/TableCenter/StatusLabel
-@onready var btn_draw_deck : Button = $UI/TableCenter/BtnDrawDeck
-@onready var btn_draw_disc : Button = $UI/TableCenter/BtnDrawDiscard
-@onready var discard_label : Label  = $UI/TableCenter/DiscardLabel
+@onready var btn_draw_deck : Button = $UI/TableCenter/PilesRow/DeckPile/BtnDrawDeck
+@onready var btn_draw_disc : Button = $UI/TableCenter/PilesRow/DiscardPile/BtnDrawDiscard
+@onready var discard_label : Label  = $UI/TableCenter/PilesRow/DiscardPile/DiscardLabel
 @onready var tiplu_label   : Label  = $UI/TableCenter/TipluLabel
 
-# Cut window (shown when player needs to cut deck)
+# Cut window
 @onready var cut_panel     : Panel  = $UI/CutPanel
-@onready var btn_cut_left  : Button = $UI/CutPanel/HBox/BtnCutLeft
-@onready var btn_cut_right : Button = $UI/CutPanel/HBox/BtnCutRight
-@onready var cut_label     : Label  = $UI/CutPanel/CutLabel
+@onready var btn_cut_left  : Button = $UI/CutPanel/CutVBox/HBox/BtnCutLeft
+@onready var btn_cut_right : Button = $UI/CutPanel/CutVBox/HBox/BtnCutRight
+@onready var cut_label     : Label  = $UI/CutPanel/CutVBox/CutLabel
 
 # Player hand area
 @onready var hand_container : HBoxContainer = $UI/HandArea/HandScroll/HandContainer
@@ -55,14 +55,14 @@ extends Node2D
 
 # Tunnela window
 @onready var tunnela_panel  : Panel  = $UI/TunnelPanel
-@onready var btn_declare_tun: Button = $UI/TunnelPanel/BtnDeclareTunnela
-@onready var btn_skip_tun   : Button = $UI/TunnelPanel/BtnSkipTunnela
+@onready var btn_declare_tun: Button = $UI/TunnelPanel/TunnelVBox/BtnDeclareTunnela
+@onready var btn_skip_tun   : Button = $UI/TunnelPanel/TunnelVBox/BtnSkipTunnela
 
 # Win panel
-@onready var win_panel      : Panel  = $UI/WinPanel
-@onready var win_label      : Label  = $UI/WinPanel/WinLabel
-@onready var scores_container: VBoxContainer = $UI/WinPanel/ScoresContainer
-@onready var btn_play_again : Button = $UI/WinPanel/BtnPlayAgain
+@onready var win_panel       : Panel         = $UI/WinPanel
+@onready var win_label       : Label         = $UI/WinPanel/WinVBox/WinLabel
+@onready var scores_container: VBoxContainer = $UI/WinPanel/WinVBox/ScoresContainer
+@onready var btn_play_again  : Button        = $UI/WinPanel/WinVBox/BtnPlayAgain
 
 
 # ── STATE ────────────────────────────────────────────────

@@ -1,5 +1,4 @@
 extends Node
-class_name DeckManager
 
 # ═══════════════════════════════════════════════════════
 #  DeckManager.gd
@@ -95,7 +94,7 @@ func deal(num_players: int) -> Array:
 			hand.append(draw_pile.pop_back())
 		hands.append(hand)
 
-	var first_discard := draw_pile.pop_back()
+	var first_discard: CardData = draw_pile.pop_back()
 	discard_pile.append(first_discard)
 
 	print("[DeckManager] Dealt to %d players. Deck remaining: %d" % [num_players, draw_pile.size()])
@@ -111,7 +110,7 @@ func draw_from_deck() -> CardData:
 		push_error("[DeckManager] No cards left to draw!")
 		return null
 
-	var card := draw_pile.pop_back()
+	var card : CardData= draw_pile.pop_back()
 	emit_signal("card_drawn", card)
 	return card
 
@@ -122,7 +121,7 @@ func pick_up_discard() -> CardData:
 		push_error("[DeckManager] Discard pile is empty!")
 		return null
 
-	var card := discard_pile.pop_back()
+	var card : CardData= discard_pile.pop_back()
 	emit_signal("card_drawn", card)
 	return card
 
@@ -198,7 +197,7 @@ func choose_bottom_half() -> CardData:
 		push_error("[DeckManager] Not currently waiting for a cut!")
 		return null
 	# Remove the top card of bottom half (last element)
-	var chosen_card := _cut_bottom_half.back()
+	var chosen_card :CardData= _cut_bottom_half.back()
 	_cut_bottom_half.pop_back()
 	return _complete_cut(chosen_card, _cut_bottom_half, _cut_top_half)
 
@@ -291,8 +290,8 @@ func _reshuffle_discard_into_deck() -> void:
 
 	print("[DeckManager] Reshuffling discard pile into deck...")
 
-	var top_discard := discard_pile.pop_back()
-	var new_cards   := discard_pile.duplicate()
+	var top_discard :CardData= discard_pile.pop_back()
+	var new_cards: Array[CardData] = discard_pile.duplicate()
 	new_cards.shuffle()
 
 	draw_pile.clear()

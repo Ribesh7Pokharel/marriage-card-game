@@ -1,0 +1,184 @@
+[gd_scene format=3 uid="uid://bvuh2poug53wd"]
+
+[ext_resource type="Script" uid="uid://dpmjqti87haj6" path="res://scripts/ui/GameScene.gd" id="1_cwy4v"]
+
+[node name="GameScene" type="Node2D" unique_id=881872453]
+script = ExtResource("1_cwy4v")
+
+[node name="UI" type="CanvasLayer" parent="." unique_id=1736084633]
+
+[node name="TopBar" type="PanelContainer" parent="UI" unique_id=1303854238]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="TopBarHBox" type="HBoxContainer" parent="UI/TopBar" unique_id=299936533]
+layout_mode = 2
+
+[node name="TurnLabel" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=5829908]
+layout_mode = 2
+text = "🟢 Your Turn"
+
+[node name="PhaseLabel" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=2146697674]
+layout_mode = 2
+text = "Phase: Draw"
+
+[node name="DeckCount" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=1163475928]
+layout_mode = 2
+text = "Deck: 162"
+
+[node name="Spacer" type="Control" parent="UI/TopBar/TopBarHBox" unique_id=257697658]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="BtnQuit" type="Button" parent="UI/TopBar/TopBarHBox" unique_id=105469673]
+layout_mode = 2
+text = "Quit"
+
+[node name="OpponentsArea" type="HBoxContainer" parent="UI" unique_id=520957922]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="TableCenter" type="VBoxContainer" parent="UI" unique_id=1568855441]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="StatusLabel" type="Label" parent="UI/TableCenter" unique_id=140408905]
+layout_mode = 2
+text = "Draw a card to start"
+
+[node name="PilesRow" type="HBoxContainer" parent="UI/TableCenter" unique_id=812670741]
+layout_mode = 2
+
+[node name="DeckPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow" unique_id=393236688]
+layout_mode = 2
+
+[node name="DeckPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=1955216071]
+layout_mode = 2
+text = "DECK"
+
+[node name="BtnDrawDeck" type="Button" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=69520643]
+layout_mode = 2
+text = "🂠 Draw"
+
+[node name="DeckCount" type="Label" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=821839945]
+layout_mode = 2
+
+[node name="DiscardPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow" unique_id=1394315775]
+layout_mode = 2
+
+[node name="DiscardPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=955459679]
+layout_mode = 2
+text = "DISCARD"
+
+[node name="DiscardLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=2071571986]
+layout_mode = 2
+text = "empty"
+
+[node name="BtnDrawDiscard" type="Button" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=1161902552]
+layout_mode = 2
+text = "Pick Up"
+
+[node name="TipluLabel" type="Label" parent="UI/TableCenter" unique_id=490443000]
+layout_mode = 2
+text = "Tiplu: ?"
+
+[node name="HandArea" type="VBoxContainer" parent="UI" unique_id=619733186]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="HandLabel" type="Label" parent="UI/HandArea" unique_id=1784276996]
+layout_mode = 2
+text = "Your Hand (21 cards)"
+
+[node name="HandScroll" type="ScrollContainer" parent="UI/HandArea" unique_id=2074780622]
+layout_mode = 2
+
+[node name="HandContainer" type="HBoxContainer" parent="UI/HandArea/HandScroll" unique_id=967640769]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ActionBar" type="HBoxContainer" parent="UI" unique_id=706785150]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="BtnOpenSets" type="Button" parent="UI/ActionBar" unique_id=130088109]
+layout_mode = 2
+text = "📋 Show Sets"
+
+[node name="BtnFinish" type="Button" parent="UI/ActionBar" unique_id=517170739]
+layout_mode = 2
+text = "🏆 Finish"
+
+[node name="BtnDiscard" type="Button" parent="UI/ActionBar" unique_id=1346388974]
+layout_mode = 2
+text = "✕ Discard"
+
+[node name="BtnHint" type="Button" parent="UI/ActionBar" unique_id=2071587926]
+layout_mode = 2
+text = "💡 Hint"
+
+[node name="CutPanel" type="Panel" parent="UI" unique_id=1004334315]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="CutVBox" type="VBoxContainer" parent="UI/CutPanel" unique_id=2057756949]
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="CutLabel" type="Label" parent="UI/CutPanel/CutVBox" unique_id=1274873577]
+layout_mode = 2
+text = "Cut the deck — choose a pile!"
+
+[node name="HBox" type="HBoxContainer" parent="UI/CutPanel/CutVBox" unique_id=1294373173]
+layout_mode = 2
+
+[node name="BtnCutLeft" type="Button" parent="UI/CutPanel/CutVBox/HBox" unique_id=1573499253]
+layout_mode = 2
+text = "Left\\n(? cards)"
+
+[node name="BtnCutRight" type="Button" parent="UI/CutPanel/CutVBox/HBox" unique_id=482309440]
+layout_mode = 2
+text = "Right\\n(? cards)"
+
+[node name="TunnelPanel" type="Panel" parent="UI" unique_id=1402947570]
+visible = false
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="TunnelVBox" type="VBoxContainer" parent="UI/TunnelPanel" unique_id=1429748046]
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="You have a Tunnela! Declare it?" type="Label" parent="UI/TunnelPanel/TunnelVBox" unique_id=343612209]
+layout_mode = 2
+
+[node name="BtnDeclareTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox" unique_id=166927776]
+layout_mode = 2
+text = "✅ Declare Tunnela"
+
+[node name="BtnSkipTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox" unique_id=2102317026]
+layout_mode = 2
+text = "Skip"
+
+[node name="WinPanel" type="Panel" parent="UI" unique_id=347738914]
+visible = false
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="WinVBox" type="VBoxContainer" parent="UI/WinPanel" unique_id=1718852048]
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="WinLabel" type="Label" parent="UI/WinPanel/WinVBox" unique_id=2144435795]
+layout_mode = 2
+text = "Player Wins! 🎉"
+
+[node name="ScoresContainer" type="VBoxContainer" parent="UI/WinPanel/WinVBox" unique_id=842015033]
+layout_mode = 2
+
+[node name="BtnPlayAgain" type="Button" parent="UI/WinPanel/WinVBox" unique_id=282586003]
+layout_mode = 2
+text = "🏠 Main Menu"

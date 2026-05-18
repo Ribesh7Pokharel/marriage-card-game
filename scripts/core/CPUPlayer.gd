@@ -40,7 +40,11 @@ func _ready() -> void:
 func _on_turn_changed(current: int) -> void:
 	if current != player_index:
 		return
-	if _game_state.phase != GameState.Phase.DRAW:
+	# Trigger on DRAW phase (normal turn) OR PLAY phase (after cut)
+	if _game_state.phase != GameState.Phase.DRAW and _game_state.phase != GameState.Phase.PLAY:
+		return
+
+	if _is_thinking:
 		return
 
 	var think_time : float = randf_range(THINK_TIME_MIN, THINK_TIME_MAX)
@@ -59,32 +63,40 @@ func _execute_turn() -> void:
 
 	_is_thinking = false
 
-	await _do_draw()
-	await get_tree().create_timer(0.4).timeout
+	# Draw phase
+	_do_draw()
+	await get_tree().create_timer(0.6).timeout
 
-	if _game_state.phase == GameState.Phase.TUNNELA_WINDOW:
-		await _check_tunnelas()
+	# Check phase again after draw
+	if _game_state.current_player != player_index:
 		return
 
-	# FIX: explicit type for array access
+	if _game_state.phase == GameState.Phase.TUNNELA_WINDOW:
+		_check_tunnelas()
+		return
+
 	var my_player : PlayerData = _game_state.players[player_index]
 
-	if not my_player.has_opened and _game_state.phase == GameState.Phase.PLAY:
-		# FIX: explicit bool type for await return
-		var opened : bool = await _try_open()
-		if opened:
-			await get_tree().create_timer(0.5).timeout
-			await _do_cut()
-			return
+	# Try to open if not opened yet (works in both DRAW and PLAY phase)
+	if not my_player.has_opened:
+		if _game_state.phase == GameState.Phase.PLAY or _game_state.phase == GameState.Phase.DRAW:
+			var opened : bool = _try_open()
+			if opened:
+				await get_tree().create_timer(0.5).timeout
+				# Cut will be handled by _on_turn_changed after cut window
+				return
 
+	# Try to finish if opened and seen tiplu
 	if my_player.has_opened and my_player.has_seen_tiplu:
-		# FIX: explicit bool type for await return
-		var finished : bool = await _try_finish()
-		if finished:
-			return
+		if _game_state.phase == GameState.Phase.PLAY:
+			var finished : bool = _try_finish()
+			if finished:
+				return
 
-	await get_tree().create_timer(0.3).timeout
-	await _do_discard()
+	# Discard to end turn
+	if _game_state.phase == GameState.Phase.PLAY:
+		await get_tree().create_timer(0.3).timeout
+		_do_discard()
 
 
 func _do_draw() -> void:
@@ -148,7 +160,6 @@ func _check_tunnelas() -> void:
 		if group.size() == 3:
 			var ids : Array = group.map(func(c: CardData): return c.unique_id)
 			_game_state.declare_tunnela(player_index, ids)
-			await get_tree().create_timer(0.3).timeout
 
 
 func _try_open() -> bool:
@@ -208,13 +219,9 @@ func _score_opening_combo(combo: Array) -> float:
 
 
 func _do_cut() -> void:
-	if _game_state.phase != GameState.Phase.CUT_WINDOW:
-		return
-	await get_tree().create_timer(0.6).timeout
-	if randf() < 0.5:
-		_game_state.player_cuts_top(player_index)
-	else:
-		_game_state.player_cuts_bottom(player_index)
+	# Cut is now handled by _cpu_do_cut_now via timer
+	# This function kept for compatibility
+	pass
 
 
 func _try_finish() -> bool:
@@ -376,6 +383,26 @@ func _card_utility_score(card: CardData, hand: Array[CardData]) -> float:
 	return score
 
 
+func _on_cut_initiated_cpu(cutter: int) -> void:
+	# When CPU initiates a cut, schedule the cut action
+	if cutter == player_index:
+		var cut_timer := get_tree().create_timer(0.8)
+		cut_timer.timeout.connect(_cpu_do_cut_now)
+
+func _on_phase_changed(new_phase: GameState.Phase) -> void:
+	# Phase change handler - cut is handled by cut_initiated signal
+	pass
+
+func _cpu_do_cut_now() -> void:
+	if _game_state.phase != GameState.Phase.CUT_WINDOW:
+		return
+	if _game_state.cutter_index != player_index:
+		return
+	if randf() < 0.5:
+		_game_state.player_cuts_top(player_index)
+	else:
+		_game_state.player_cuts_bottom(player_index)
+
 func _on_card_discarded(_player_index: int, card: CardData) -> void:
 	if difficulty == Difficulty.HARD:
 		_seen_discards.append(card)
@@ -384,6 +411,24 @@ func _on_card_discarded(_player_index: int, card: CardData) -> void:
 func _on_tiplu_revealed(p_index: int, tiplu: CardData) -> void:
 	if p_index == player_index:
 		_known_tiplu = tiplu
+		# After seeing Tiplu, continue our turn if it's still ours
+		if _game_state.current_player == player_index:
+			var continue_timer := get_tree().create_timer(0.5)
+			continue_timer.timeout.connect(_continue_turn_after_cut)
+
+func _continue_turn_after_cut() -> void:
+	if _game_state.current_player != player_index:
+		return
+	if _game_state.phase != GameState.Phase.PLAY:
+		return
+	# Try to finish, otherwise discard
+	var my_player : PlayerData = _game_state.players[player_index]
+	if my_player.has_seen_tiplu:
+		var finished : bool = _try_finish()
+		if finished:
+			return
+	await get_tree().create_timer(0.3).timeout
+	_do_discard()
 
 
 func _group_by_face(hand: Array[CardData]) -> Dictionary:

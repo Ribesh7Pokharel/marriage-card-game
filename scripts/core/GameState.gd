@@ -265,9 +265,18 @@ func _can_pick_up_wildcard_discard(player_index: int) -> bool:
 
 func show_opening_sets(player_index: int, sets: Array) -> bool:
 	# sets = Array of Arrays of card unique_ids
-	# e.g. [["A_SPADES_0","2_SPADES_1","3_SPADES_2"], [...], [...]]
+	# RULE: Player can show 3 sets immediately after deal
+	# (during DRAW phase, before picking up any card)
+	# OR during PLAY phase after drawing.
 
-	if not _validate_turn(player_index, Phase.PLAY):
+	if player_index != current_player:
+		_status("It's not your turn!", true)
+		return false
+
+	# Allow showing sets during DRAW phase (immediate open)
+	# OR during PLAY phase (after drawing)
+	if phase != Phase.PLAY and phase != Phase.DRAW:
+		_status("Cannot show sets right now!", true)
 		return false
 
 	var player := players[player_index]
@@ -296,9 +305,14 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 		validated_sets.append(cards)
 
 	# Add tunnelas to count — tunnelas shown at start count toward 3 sets
+	# RULE: Each tunnela shown at start counts as 1 set
+	# So if you have 1 tunnela, you only need 2 more sequences
 	var total_sets : int = validated_sets.size() + player.tunnelas.size()
 	if not player.is_dublee_play and total_sets < 3:
-		_status("Need 3 sets total (including any tunnelas shown at start)!", true)
+		_status("Need 3 sets total! You have %d tunnela(s) shown, need %d more sequence(s)." % [
+			player.tunnelas.size(),
+			3 - player.tunnelas.size() - validated_sets.size()
+		], true)
 		return false
 
 	# Remove cards from hand and store in open_sets
@@ -324,7 +338,12 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 # ── DUBLEE OPENING ──────────────────────────────────────
 func show_dublee_opening(player_index: int, dublee_ids: Array) -> bool:
 	# dublee_ids = Array of Arrays, each inner array has 2 card ids
-	if not _validate_turn(player_index, Phase.PLAY):
+	if player_index != current_player:
+		_status("It's not your turn!", true)
+		return false
+
+	if phase != Phase.PLAY and phase != Phase.DRAW:
+		_status("Cannot open right now!", true)
 		return false
 
 	var player := players[player_index]
@@ -352,7 +371,18 @@ func show_dublee_opening(player_index: int, dublee_ids: Array) -> bool:
 	player.has_opened     = true
 	players_who_opened.append(player_index)
 
-	_status("%s opened with Dublee play! Cut the deck." % player.player_name)
+	# RULE: If player switches to dublee play, their tunnelas
+	# no longer count for points (they changed strategy)
+	if not player.tunnelas.is_empty():
+		# Put tunnela cards back in hand for dublee counting
+		for tunnela_set in player.tunnelas:
+			for card in tunnela_set:
+				player.hand.append(card)
+		player.tunnelas.clear()
+		player.tunnelas_declared = false
+		_status("%s switched to Dublee play! Tunnela points forfeited." % player.player_name)
+	else:
+		_status("%s opened with Dublee play! Cut the deck." % player.player_name)
 	cutter_index = player_index
 	deck_manager.initiate_cut()
 	_set_phase(Phase.CUT_WINDOW)
@@ -402,13 +432,17 @@ func _on_tiplu_revealed(tiplu_card: CardData) -> void:
 	deck_manager.assign_roles_to_cards(all_cards)
 
 	# Mark the cutter as having seen the Tiplu
-	players[cutter_index].has_seen_tiplu = true
-	emit_signal("tiplu_revealed_to_player", cutter_index, tiplu_card)
-	_status("Tiplu revealed! %s now knows the trump card." % players[cutter_index].player_name)
+	var cutter : int = cutter_index
+	players[cutter].has_seen_tiplu = true
+	emit_signal("tiplu_revealed_to_player", cutter, tiplu_card)
+	_status("Tiplu revealed! %s now knows the trump card." % players[cutter].player_name)
 
-	# Resume play
 	cutter_index = -1
+
+	# After cutting, the cutter continues their turn in PLAY phase
+	# We need to re-emit turn_changed so CPU knows to continue
 	_set_phase(Phase.PLAY)
+	emit_signal("turn_changed", current_player)
 
 
 func _on_waiting_for_cut(top_count: int, bottom_count: int) -> void:

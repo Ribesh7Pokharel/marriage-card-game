@@ -117,9 +117,83 @@ func _on_game_started() -> void:
 	_refresh_opponents()
 	_update_top_bar()
 	_update_action_buttons()
+	_update_discard_display()
+
+	# Show the choice card (first flipped card after dealing)
+	var choice_card : CardData = GameState.top_discard()
+	if choice_card:
+		_show_choice_card_popup(choice_card)
+
 	if GameState.phase == GameState.Phase.TUNNELA_WINDOW:
 		if tunnela_panel:
 			tunnela_panel.show()
+
+func _show_choice_card_popup(card: CardData) -> void:
+	# Show the choice card prominently when game starts
+	var popup       := PanelContainer.new()
+	popup.name      = "ChoiceCardPopup"
+	popup.z_index   = 100
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color            = Color.WHITE
+	sb.border_width_left   = 4
+	sb.border_width_top    = 4
+	sb.border_width_right  = 4
+	sb.border_width_bottom = 4
+	sb.border_color        = Color(0.961, 0.651, 0.137)
+	sb.corner_radius_top_left     = 12
+	sb.corner_radius_top_right    = 12
+	sb.corner_radius_bottom_right = 12
+	sb.corner_radius_bottom_left  = 12
+	sb.content_margin_left   = 24
+	sb.content_margin_right  = 24
+	sb.content_margin_top    = 20
+	sb.content_margin_bottom = 20
+	popup.add_theme_stylebox_override("panel", sb)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+
+	var title := Label.new()
+	title.text = "✦ Choice Card ✦"
+	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	var card_lbl := Label.new()
+	card_lbl.text = "%s
+%s" % [card.rank_label(), card.suit_symbol()]
+	card_lbl.add_theme_font_size_override("font_size", 48)
+	card_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	if card.is_wild_joker:
+		card_lbl.add_theme_color_override("font_color", Color(0.5, 0.0, 0.8))
+	elif card.is_red:
+		card_lbl.add_theme_color_override("font_color", Color(0.8, 0.05, 0.05))
+	else:
+		card_lbl.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
+
+	var sub := Label.new()
+	sub.text = "This card starts the discard pile"
+	sub.add_theme_font_size_override("font_size", 13)
+	sub.add_theme_color_override("font_color", Color(0.6, 0.6, 0.6))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	vb.add_child(title)
+	vb.add_child(card_lbl)
+	vb.add_child(sub)
+	popup.add_child(vb)
+
+	$UI.add_child(popup)
+	popup.set_anchors_preset(Control.PRESET_CENTER)
+
+	# Show for 2.5 seconds then fade
+	popup.modulate.a = 0.0
+	var t := create_tween()
+	t.tween_property(popup, "modulate:a", 1.0, 0.3)
+	t.tween_interval(2.5)
+	t.tween_property(popup, "modulate:a", 0.0, 0.4)
+	t.tween_callback(popup.queue_free)
 
 func _on_turn_changed(player_index: int) -> void:
 	_update_top_bar()
@@ -141,9 +215,9 @@ func _on_phase_changed(new_phase: GameState.Phase) -> void:
 
 func _on_card_drawn(player_index: int, card: CardData) -> void:
 	if player_index == GameState.local_player:
-		# Show what card was drawn briefly
 		if card:
 			_flash_status("Drew: %s" % card.display_name(), false)
+			_show_drawn_card_popup(card)
 		_refresh_hand()
 	_update_deck_display()
 	_update_discard_display()
@@ -169,6 +243,7 @@ func _on_player_opened(player_index: int, _sets: Array) -> void:
 	_refresh_opponents()
 	if player_index == GameState.local_player:
 		_refresh_hand()
+		_refresh_floor_sets()
 
 func _on_tiplu_revealed(player_index: int, tiplu: CardData) -> void:
 	if player_index == GameState.local_player:
@@ -180,6 +255,7 @@ func _on_tiplu_revealed(player_index: int, tiplu: CardData) -> void:
 			]
 			tiplu_label.show()
 		_refresh_hand()
+		_refresh_floor_sets()
 		_flash_status("Your Tiplu is %s!" % tiplu.display_name(), false)
 	else:
 		_flash_status("%s has seen the Tiplu!" % GameState.players[player_index].player_name, false)
@@ -215,16 +291,35 @@ func _on_scores_calculated(results: Array) -> void:
 		child.queue_free()
 	for result in results:
 		var lbl      := Label.new()
-		var money    : int    = result["money"]
+		var net      : int    = result["net_payment"]
 		var seen_str : String = "(seen)" if result["has_seen"] else "(unseen)"
-		var arrow    : String = "+" if money >= 0 else ""
-		lbl.text = "%s %s — %d pts — %s%d" % [
-			result["player_name"], seen_str, result["card_points"], arrow, money
-		]
+
 		if result["is_winner"]:
-			lbl.add_theme_color_override("font_color", Color(0.2, 0.8, 0.3))
-		elif money < 0:
-			lbl.add_theme_color_override("font_color", Color(0.9, 0.3, 0.3))
+			if net >= 0:
+				lbl.text = "🏆 %s %s — %d pts — WINS +%d pts" % [
+					result["player_name"], seen_str, result["card_points"], net
+				]
+				lbl.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+			else:
+				# Winner has to pay out because opponents had more valuable cards!
+				lbl.text = "🏆 %s %s — %d pts — wins but pays %d pts" % [
+					result["player_name"], seen_str, result["card_points"], abs(net)
+				]
+				lbl.add_theme_color_override("font_color", Color(1.0, 0.6, 0.2))
+		else:
+			if net > 0:
+				lbl.text = "%s %s — %d pts — pays %d pts" % [
+					result["player_name"], seen_str, result["card_points"], net
+				]
+				lbl.add_theme_color_override("font_color", Color(0.9, 0.3, 0.3))
+			else:
+				# This player RECEIVES money even though they didn't win
+				lbl.text = "%s %s — %d pts — receives %d pts" % [
+					result["player_name"], seen_str, result["card_points"], abs(net)
+				]
+				lbl.add_theme_color_override("font_color", Color(0.2, 0.8, 0.3))
+
+		lbl.add_theme_font_size_override("font_size", 14)
 		scores_container.add_child(lbl)
 	if win_label:
 		for r in results:
@@ -253,7 +348,7 @@ func _on_declare_tunnela() -> void:
 	if _selected_card_ids.size() != 3:
 		_flash_status("Select exactly 3 cards for a Tunnela!", true)
 		return
-	var ok := GameState.declare_tunnela(GameState.local_player, _selected_card_ids)
+	var ok : bool = GameState.declare_tunnela(GameState.local_player, _selected_card_ids)
 	if ok:
 		_clear_selection()
 
@@ -262,22 +357,51 @@ func _on_skip_tunnela() -> void:
 	if tunnela_panel: tunnela_panel.hide()
 
 func _on_open_sets_pressed() -> void:
-	# Check if player is trying dublee opening (14 cards = 7 pairs of 2)
-	if _selected_card_ids.size() == 14:
-		var dublee_sets : Array = []
-		var dublee_ids  : Array = _selected_card_ids.duplicate()
-		while dublee_ids.size() >= 2:
-			dublee_sets.append(dublee_ids.slice(0, 2))
-			dublee_ids = dublee_ids.slice(2)
+	var selected_count : int = _selected_card_ids.size()
+
+	# Dublee opening: select exactly 14 cards (7 pairs)
+	if selected_count == 14:
+		# Auto-detect pairs from selected cards
+		var hand        : Array[CardData] = GameState.get_my_hand()
+		var selected_cards : Array[CardData] = []
+		for uid in _selected_card_ids:
+			for card in hand:
+				if card.unique_id == uid:
+					selected_cards.append(card)
+					break
+
+		# Group into pairs by face (same rank + suit)
+		var dublee_sets  : Array = []
+		var used_indices : Array = []
+
+		for i in selected_cards.size():
+			if used_indices.has(i):
+				continue
+			for j in range(i + 1, selected_cards.size()):
+				if used_indices.has(j):
+					continue
+				var a : CardData = selected_cards[i]
+				var b : CardData = selected_cards[j]
+				if a.same_face_as(b) and a.deck_index != b.deck_index:
+					dublee_sets.append([a.unique_id, b.unique_id])
+					used_indices.append(i)
+					used_indices.append(j)
+					break
+
+		if dublee_sets.size() != 7:
+			_flash_status("Could only find %d valid Dublees from selection. Need exactly 7!" % dublee_sets.size(), true)
+			return
+
 		var dublee_ok : bool = GameState.show_dublee_opening(GameState.local_player, dublee_sets)
 		if dublee_ok:
 			_clear_selection()
 		return
 
-	# Regular sequence opening
-	if _selected_card_ids.size() < 6:
-		_flash_status("Select 6-9 cards (sequences) or 14 cards (7 dublees) to open!", true)
+	# Regular sequence opening (6-21 cards in multiples of 3)
+	if selected_count < 6 or selected_count % 3 != 0:
+		_flash_status("Select cards in groups of 3 (min 6) for sequences, or exactly 14 for Dublee!", true)
 		return
+
 	var seq_sets : Array = []
 	var seq_ids  : Array = _selected_card_ids.duplicate()
 	while seq_ids.size() >= 3:
@@ -309,7 +433,7 @@ func _on_discard_pressed() -> void:
 	if _selected_card_ids.size() != 1:
 		_flash_status("Select exactly 1 card to discard!", true)
 		return
-	var ok := GameState.discard_card(GameState.local_player, _selected_card_ids[0])
+	var ok : bool = GameState.discard_card(GameState.local_player, _selected_card_ids[0])
 	if ok:
 		_clear_selection()
 
@@ -342,8 +466,8 @@ func _refresh_hand() -> void:
 		return
 	for child in hand_container.get_children():
 		child.queue_free()
-	var hand := GameState.get_my_hand()
-	var sorted := hand.duplicate()
+	var hand   : Array[CardData] = GameState.get_my_hand()
+	var sorted : Array[CardData] = hand.duplicate()
 	sorted.sort_custom(func(a: CardData, b: CardData) -> bool:
 		if a.suit != b.suit:
 			return a.suit < b.suit
@@ -584,6 +708,134 @@ func _make_opponent_panel(player_index: int) -> PanelContainer:
 	vb.add_child(status_lbl)
 	panel.add_child(vb)
 	return panel
+
+# ── FLOOR SETS DISPLAY ───────────────────────────────────
+# Shows the 3 sets player laid down to see the Tiplu
+func _refresh_floor_sets() -> void:
+	# Remove any existing floor set display
+	var existing := $UI.get_node_or_null("FloorSets")
+	if existing:
+		existing.queue_free()
+
+	var player : PlayerData = GameState.get_my_player()
+	var all_sets : Array = []
+
+	# Combine tunnelas + open sets
+	for t in player.tunnelas:
+		all_sets.append({"cards": t, "label": "Tunnela"})
+	for s in player.open_sets:
+		all_sets.append({"cards": s, "label": "Set"})
+
+	if all_sets.is_empty():
+		return
+
+	# Create floor sets container
+	var container     := HBoxContainer.new()
+	container.name    = "FloorSets"
+	container.z_index = 10
+
+	# Position it below the table center area
+	container.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	container.position = Vector2(170, 420)
+
+	var title := Label.new()
+	title.text = "Your Floor: "
+	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+	container.add_child(title)
+
+	for set_info in all_sets:
+		# Separator between sets
+		var sep := Label.new()
+		sep.text = " | "
+		sep.add_theme_color_override("font_color", Color(0.5, 0.5, 0.5))
+		container.add_child(sep)
+
+		var set_cards : Array = set_info["cards"]
+		for card in set_cards:
+			var c   : CardData = card as CardData
+			var lbl := Label.new()
+			lbl.text = "%s%s" % [c.rank_label(), c.suit_symbol()]
+			lbl.add_theme_font_size_override("font_size", 14)
+			if c.is_wild_joker:
+				lbl.add_theme_color_override("font_color", Color(0.5, 0.0, 0.8))
+			elif c.is_red:
+				lbl.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+			else:
+				lbl.add_theme_color_override("font_color", Color(0.8, 0.8, 0.8))
+			container.add_child(lbl)
+
+	$UI.add_child(container)
+
+# ── DRAWN CARD POPUP ─────────────────────────────────────
+func _show_drawn_card_popup(card: CardData) -> void:
+	# Create a temporary card popup in the center of the screen
+	var popup       := PanelContainer.new()
+	popup.name      = "DrawnCardPopup"
+	popup.z_index   = 100
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color            = Color.WHITE
+	sb.border_width_left   = 3
+	sb.border_width_top    = 3
+	sb.border_width_right  = 3
+	sb.border_width_bottom = 3
+	sb.border_color        = Color(0.961, 0.651, 0.137)
+	sb.corner_radius_top_left     = 12
+	sb.corner_radius_top_right    = 12
+	sb.corner_radius_bottom_right = 12
+	sb.corner_radius_bottom_left  = 12
+	sb.content_margin_left   = 20
+	sb.content_margin_right  = 20
+	sb.content_margin_top    = 20
+	sb.content_margin_bottom = 20
+	popup.add_theme_stylebox_override("panel", sb)
+
+	var vb  := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+
+	var title := Label.new()
+	title.text = "Card Drawn!"
+	title.add_theme_font_size_override("font_size", 14)
+	title.add_theme_color_override("font_color", Color(0.5, 0.5, 0.5))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	var card_lbl := Label.new()
+	card_lbl.text = "%s
+%s" % [card.rank_label(), card.suit_symbol()]
+	card_lbl.add_theme_font_size_override("font_size", 36)
+	card_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	if card.is_wild_joker:
+		card_lbl.add_theme_color_override("font_color", Color(0.5, 0.0, 0.8))
+	elif card.is_red:
+		card_lbl.add_theme_color_override("font_color", Color(0.8, 0.05, 0.05))
+	else:
+		card_lbl.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
+
+	if card.role != CardData.Role.NORMAL:
+		var role_lbl := Label.new()
+		role_lbl.text = "[%s]" % card.role_label()
+		role_lbl.add_theme_font_size_override("font_size", 16)
+		role_lbl.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+		role_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		vb.add_child(role_lbl)
+
+	vb.add_child(title)
+	vb.add_child(card_lbl)
+	popup.add_child(vb)
+
+	# Add to UI layer and center it
+	$UI.add_child(popup)
+	popup.set_anchors_preset(Control.PRESET_CENTER)
+
+	# Animate: fade in then fade out
+	popup.modulate.a = 0.0
+	var t := create_tween()
+	t.tween_property(popup, "modulate:a", 1.0, 0.2)
+	t.tween_interval(1.2)
+	t.tween_property(popup, "modulate:a", 0.0, 0.3)
+	t.tween_callback(popup.queue_free)
 
 # ── STATUS FLASH ─────────────────────────────────────────
 func _flash_status(message: String, is_error: bool) -> void:

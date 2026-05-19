@@ -82,8 +82,11 @@ func _execute_turn() -> void:
 		if _game_state.phase == GameState.Phase.PLAY or _game_state.phase == GameState.Phase.DRAW:
 			var opened : bool = _try_open()
 			if opened:
+				# RULE: Must discard before cutting
+				# Game is now in PLAY phase waiting for discard
 				await get_tree().create_timer(0.5).timeout
-				# Cut will be handled by _on_turn_changed after cut window
+				_do_discard()
+				# Cut happens automatically after discard in GameState
 				return
 
 	# Try to finish if opened and seen tiplu
@@ -310,12 +313,17 @@ func _find_seven_dublees(hand: Array[CardData]) -> Array:
 
 func _do_discard() -> void:
 	if _game_state.phase != GameState.Phase.PLAY:
+		push_warning("[CPU%d] Cannot discard - wrong phase: %s" % [player_index, _game_state.phase])
+		return
+	if _game_state.current_player != player_index:
+		push_warning("[CPU%d] Cannot discard - not our turn" % player_index)
 		return
 	var hand : Array[CardData] = _game_state.players[player_index].hand
 	if hand.is_empty():
 		return
 	var card_to_discard : CardData = _choose_discard(hand)
 	if card_to_discard:
+		print("[CPU%d] Discarding %s" % [player_index, card_to_discard.display_name()])
 		_game_state.discard_card(player_index, card_to_discard.unique_id)
 
 
@@ -389,7 +397,7 @@ func _on_cut_initiated_cpu(cutter: int) -> void:
 		var cut_timer := get_tree().create_timer(0.8)
 		cut_timer.timeout.connect(_cpu_do_cut_now)
 
-func _on_phase_changed(new_phase: GameState.Phase) -> void:
+func _on_phase_changed(_new_phase: GameState.Phase) -> void:
 	# Phase change handler - cut is handled by cut_initiated signal
 	pass
 
@@ -413,21 +421,27 @@ func _on_tiplu_revealed(p_index: int, tiplu: CardData) -> void:
 		_known_tiplu = tiplu
 		# After seeing Tiplu, continue our turn if it's still ours
 		if _game_state.current_player == player_index:
-			var continue_timer := get_tree().create_timer(0.5)
+			var continue_timer := get_tree().create_timer(0.8)
 			continue_timer.timeout.connect(_continue_turn_after_cut)
 
 func _continue_turn_after_cut() -> void:
 	if _game_state.current_player != player_index:
 		return
 	if _game_state.phase != GameState.Phase.PLAY:
+		# If still in wrong phase, wait a bit more
+		var retry_timer := get_tree().create_timer(0.5)
+		retry_timer.timeout.connect(_continue_turn_after_cut)
 		return
-	# Try to finish, otherwise discard
+
 	var my_player : PlayerData = _game_state.players[player_index]
+
+	# Try to finish if possible
 	if my_player.has_seen_tiplu:
 		var finished : bool = _try_finish()
 		if finished:
 			return
-	await get_tree().create_timer(0.3).timeout
+
+	# Otherwise discard to end turn
 	_do_discard()
 
 

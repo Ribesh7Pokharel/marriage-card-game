@@ -325,13 +325,13 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 	players_who_opened.append(player_index)
 
 	emit_signal("player_opened", player_index, player.open_sets)
-	_status("%s has opened! Now cut the deck to reveal the Tiplu." % player.player_name)
 
-	# Initiate the cut — player chooses which pile
+	# RULE: Player must discard ONE card BEFORE cutting the deck
+	# Store who needs to cut after their discard
 	cutter_index = player_index
-	deck_manager.initiate_cut()
-	_set_phase(Phase.CUT_WINDOW)
-	emit_signal("cut_initiated", player_index)
+	_set_phase(Phase.PLAY)
+	_status("%s opened! Now discard 1 card, then you'll cut the deck." % player.player_name)
+	emit_signal("turn_changed", current_player)
 	return true
 
 
@@ -492,6 +492,14 @@ func discard_card(player_index: int, card_id: String) -> bool:
 	emit_signal("card_discarded", player_index, card)
 	_status("%s discarded %s." % [player.player_name, card.display_name()])
 
+	# RULE: If this player just opened and needs to cut, do it now
+	if cutter_index == player_index and not deck_manager.has_tiplu_been_revealed():
+		_status("%s cut the deck to reveal the Tiplu!" % player.player_name)
+		deck_manager.initiate_cut()
+		_set_phase(Phase.CUT_WINDOW)
+		emit_signal("cut_initiated", player_index)
+		return true
+
 	_advance_turn()
 	return true
 
@@ -600,54 +608,52 @@ func _finish_game(winner_index: int) -> void:
 # ══════════════════════════════════════════════════════════
 
 func _calculate_all_scores(winner_index: int) -> Array:
-	var results : Array = []
-	var winner  := players[winner_index]
+	var results      : Array      = []
+	var winner       : PlayerData = players[winner_index]
+	var dublee_bonus : int        = 5 if (winner.is_dublee_play and winner.dublees.size() == 8) else 0
 
 	# Step 1: Calculate each player's card points
 	for p in players:
 		p.calculate_card_points()
-		# Add tunnela points
 		p.card_points += _calculate_tunnela_points(p)
-		# Check for marriage
 		p.card_points += _calculate_marriage_points(p)
 
-	# Step 2: Calculate total of all card points
+	# Step 2: Total of all card points
 	var total_points : int = 0
 	for p in players:
 		total_points += p.card_points
 
-	# Step 3: Dublee bonus (winner gets extra 5 from each if finished with 8 dublees)
-	var dublee_bonus : int = 5 if (winner.is_dublee_play and winner.dublees.size() == 8) else 0
-
-	# Step 4: Calculate each player's net payment to winner
+	# Step 3: Calculate net payment for each non-winner player
+	var winner_net : int = 0
 	for p in players:
-		# w = seen/unseen point + dublee bonus
-		var w : int = 3 if p.has_seen_tiplu else 10
+		if p.player_index == winner_index:
+			continue
+		var w   : int = 3 if p.has_seen_tiplu else 10
 		w += dublee_bonus
-
-		# Formula: T + w - (n * S)
 		var net : int = total_points + w - (num_players * p.card_points)
-
-		# Apply game mode modifiers
 		if game_mode == "murder" and not p.has_seen_tiplu:
-			net = 0  # Unseen player's maal points disregarded
+			net = 0
 		elif game_mode == "kidnap" and not p.has_seen_tiplu:
-			net += p.card_points  # Unseen player also pays for their own maal
-
+			net += p.card_points
 		p.net_payment = net
+		winner_net   += net
 
+	# Winner's net = sum of all payments
+	players[winner_index].net_payment = winner_net
+
+	# Step 4: Build results array
+	for p in players:
 		results.append({
 			"player_index": p.player_index,
 			"player_name":  p.player_name,
 			"card_points":  p.card_points,
 			"has_seen":     p.has_seen_tiplu,
-			"net_payment":  net,
-			"money":        net * rate_per_point,
+			"net_payment":  p.net_payment,
+			"money":        p.net_payment * rate_per_point,
 			"is_winner":    p.player_index == winner_index
 		})
-
 		print("[GameState] %s: card_pts=%d, net=%d, money=%d" % [
-			p.player_name, p.card_points, net, net * rate_per_point
+			p.player_name, p.card_points, p.net_payment, p.net_payment * rate_per_point
 		])
 
 	return results

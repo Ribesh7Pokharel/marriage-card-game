@@ -1,5 +1,0 @@
-res://scripts/core/CPUPlayer.gd
-res://scripts/core/GameState.gd
-res://scenes/screens/GameScene.tscn
-res://scripts/ui/GameScene.gd
-res://scripts/ui/MainMenu.gd

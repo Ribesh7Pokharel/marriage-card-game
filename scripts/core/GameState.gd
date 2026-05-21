@@ -222,16 +222,13 @@ func pick_up_discard(player_index: int) -> bool:
 		_status("Discard pile is empty!", true)
 		return false
 
-	var top := deck_manager.top_discard()
+	var top : CardData = deck_manager.top_discard()
 
-	# Special joker discard rule:
-	# A discarded joker/wildcard can only be picked up if:
-	# - You have seen the Tiplu, AND
-	# - No OTHER player who has seen Tiplu has opened yet
-	# (simplified: you must be the ONLY one who has seen it)
-	if top and (top.is_wild_joker or top.role != CardData.Role.NORMAL):
+	# Wild Joker pickup rule: only seen players can pick up wild jokers
+	# BUT: if tiplu not revealed yet, anyone can pick up (including jokers)
+	if top and top.is_wild_joker and deck_manager.has_tiplu_been_revealed():
 		if not _can_pick_up_wildcard_discard(player_index):
-			_status("You cannot pick up that card right now!", true)
+			_status("You cannot pick up a Joker until you have seen the Tiplu!", true)
 			return false
 
 	var card := deck_manager.pick_up_discard()
@@ -249,13 +246,18 @@ func pick_up_discard(player_index: int) -> bool:
 
 
 func _can_pick_up_wildcard_discard(player_index: int) -> bool:
-	# Must have seen the Tiplu
-	if not players[player_index].has_seen_tiplu:
+	# RULE: A joker/wildcard discard can be picked up by next player ONLY if:
+	# They have seen the Tiplu
+	# OR the card is not actually a wildcard (just looks like one before tiplu revealed)
+	var top : CardData = deck_manager.top_discard()
+	if not top:
 		return false
-	# No other player who has seen Tiplu should have opened
-	for i in num_players:
-		if i != player_index and players[i].has_seen_tiplu and players[i].has_opened:
-			return false
+	
+	# Wild Jokers - only seen players can pick up
+	if top.is_wild_joker:
+		return players[player_index].has_seen_tiplu
+	
+	# Other cards - anyone can pick up (role only matters after tiplu revealed)
 	return true
 
 
@@ -264,17 +266,10 @@ func _can_pick_up_wildcard_discard(player_index: int) -> bool:
 # ══════════════════════════════════════════════════════════
 
 func show_opening_sets(player_index: int, sets: Array) -> bool:
-	# sets = Array of Arrays of card unique_ids
-	# RULE: Player can show 3 sets immediately after deal
-	# (during DRAW phase, before picking up any card)
-	# OR during PLAY phase after drawing.
-
 	if player_index != current_player:
 		_status("It's not your turn!", true)
 		return false
 
-	# Allow showing sets during DRAW phase (immediate open)
-	# OR during PLAY phase (after drawing)
 	if phase != Phase.PLAY and phase != Phase.DRAW:
 		_status("Cannot show sets right now!", true)
 		return false
@@ -285,8 +280,15 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 		_status("You have already opened!", true)
 		return false
 
-	if sets.size() < 3:
-		_status("You need to show at least 3 sets!", true)
+	# RULE: Tunnelas count toward 3 sets needed
+	# So minimum sets to show = 3 - tunnelas already shown
+	var tunnela_count : int = player.tunnelas.size()
+	var sets_needed   : int = 3 - tunnela_count
+	
+	if sets.size() < sets_needed:
+		_status("You have %d tunnela(s)! Show %d more sequence(s) to open." % [
+			tunnela_count, sets_needed
+		], true)
 		return false
 
 	# Validate each set
@@ -304,15 +306,10 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 
 		validated_sets.append(cards)
 
-	# Add tunnelas to count — tunnelas shown at start count toward 3 sets
-	# RULE: Each tunnela shown at start counts as 1 set
-	# So if you have 1 tunnela, you only need 2 more sequences
-	var total_sets : int = validated_sets.size() + player.tunnelas.size()
-	if not player.is_dublee_play and total_sets < 3:
-		_status("Need 3 sets total! You have %d tunnela(s) shown, need %d more sequence(s)." % [
-			player.tunnelas.size(),
-			3 - player.tunnelas.size() - validated_sets.size()
-		], true)
+	# Verify total sets including tunnelas = 3
+	var total_sets : int = validated_sets.size() + tunnela_count
+	if total_sets < 3:
+		_status("Need %d more sequence(s) to open!" % (3 - total_sets), true)
 		return false
 
 	# Remove cards from hand and store in open_sets
@@ -323,15 +320,23 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 
 	player.has_opened = true
 	players_who_opened.append(player_index)
+	cutter_index = player_index
 
 	emit_signal("player_opened", player_index, player.open_sets)
 
-	# RULE: Player must discard ONE card BEFORE cutting the deck
-	# Store who needs to cut after their discard
-	cutter_index = player_index
-	_set_phase(Phase.PLAY)
-	_status("%s opened! Now discard 1 card, then you'll cut the deck." % player.player_name)
-	emit_signal("turn_changed", current_player)
+	# RULE: If shown BEFORE drawing (DRAW phase) = cut immediately
+	# If shown AFTER drawing (PLAY phase) = must discard first then cut
+	if phase == Phase.DRAW:
+		# Shown at start of turn before drawing - cut immediately
+		_status("%s opened! Cut the deck to reveal the Tiplu." % player.player_name)
+		deck_manager.initiate_cut()
+		_set_phase(Phase.CUT_WINDOW)
+		emit_signal("cut_initiated", player_index)
+	else:
+		# Shown after drawing - must discard first
+		_set_phase(Phase.PLAY)
+		_status("%s opened! Discard 1 card, then you'll cut the deck." % player.player_name)
+		emit_signal("turn_changed", current_player)
 	return true
 
 
@@ -439,10 +444,10 @@ func _on_tiplu_revealed(tiplu_card: CardData) -> void:
 
 	cutter_index = -1
 
-	# After cutting, the cutter continues their turn in PLAY phase
-	# We need to re-emit turn_changed so CPU knows to continue
-	_set_phase(Phase.PLAY)
-	emit_signal("turn_changed", current_player)
+	# After seeing tiplu:
+	# - If opened in DRAW phase (no discard yet) -> advance turn normally
+	# - If opened in PLAY phase (already discarded) -> advance turn
+	_advance_turn()
 
 
 func _on_waiting_for_cut(top_count: int, bottom_count: int) -> void:
@@ -492,9 +497,9 @@ func discard_card(player_index: int, card_id: String) -> bool:
 	emit_signal("card_discarded", player_index, card)
 	_status("%s discarded %s." % [player.player_name, card.display_name()])
 
-	# RULE: If this player just opened and needs to cut, do it now
+	# RULE: If this player opened and needs to cut (shown after drawing)
 	if cutter_index == player_index and not deck_manager.has_tiplu_been_revealed():
-		_status("%s cut the deck to reveal the Tiplu!" % player.player_name)
+		_status("%s is cutting the deck!" % player.player_name)
 		deck_manager.initiate_cut()
 		_set_phase(Phase.CUT_WINDOW)
 		emit_signal("cut_initiated", player_index)

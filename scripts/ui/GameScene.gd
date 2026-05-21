@@ -64,13 +64,9 @@ func _start_game() -> void:
 	)
 
 func _spawn_cpu_players() -> void:
-	var difficulty : CPUPlayer.Difficulty = GameState.get_meta(
-		"cpu_difficulty", CPUPlayer.Difficulty.MEDIUM
-	)
 	for i in range(1, GameState.num_players):
-		var cpu          := CPUPlayer.new()
-		cpu.player_index = i
-		cpu.difficulty   = difficulty
+		var cpu : Node   = load("res://scripts/core/CPUPlayer.gd").new()
+		cpu.set("player_index", i)
 		add_child(cpu)
 		_cpu_players.append(cpu)
 
@@ -237,6 +233,7 @@ func _on_status_message(message: String, is_error: bool) -> void:
 func _on_tunnela_declared(player_index: int, _tunnela: Array) -> void:
 	if player_index == GameState.local_player:
 		_refresh_hand()
+		_refresh_floor_sets()
 	_refresh_opponents()
 
 func _on_player_opened(player_index: int, _sets: Array) -> void:
@@ -397,9 +394,19 @@ func _on_open_sets_pressed() -> void:
 			_clear_selection()
 		return
 
-	# Regular sequence opening (6-21 cards in multiples of 3)
-	if selected_count < 6 or selected_count % 3 != 0:
-		_flash_status("Select cards in groups of 3 (min 6) for sequences, or exactly 14 for Dublee!", true)
+	# Regular sequence opening
+	# Minimum cards depends on tunnelas shown
+	var tunnela_count : int = GameState.get_my_player().tunnelas.size()
+	var sets_needed   : int = 3 - tunnela_count
+	var min_cards     : int = sets_needed * 3
+
+	if selected_count < min_cards or selected_count % 3 != 0:
+		if tunnela_count > 0:
+			_flash_status("You have %d tunnela(s)! Select %d more sequence(s) (%d cards)." % [
+				tunnela_count, sets_needed, min_cards
+			], true)
+		else:
+			_flash_status("Select cards in groups of 3 (min 9) for sequences, or exactly 14 for Dublee!", true)
 		return
 
 	var seq_sets : Array = []
@@ -468,9 +475,25 @@ func _refresh_hand() -> void:
 		child.queue_free()
 	var hand   : Array[CardData] = GameState.get_my_hand()
 	var sorted : Array[CardData] = hand.duplicate()
+	# Sort: alternating black-red-black-red by interleaving suits
+	# Suit order: SPADES(black)=0, HEARTS(red)=1, CLUBS(black)=3, DIAMONDS(red)=2
+	# Remap to: SPADES=0, HEARTS=1, CLUBS=2, DIAMONDS=3 for alternating
 	sorted.sort_custom(func(a: CardData, b: CardData) -> bool:
-		if a.suit != b.suit:
-			return a.suit < b.suit
+		# Jokers always go to the end
+		if a.is_wild_joker and not b.is_wild_joker: return false
+		if b.is_wild_joker and not a.is_wild_joker: return true
+		# Alternate: black suits (Spades=0, Clubs=2) and red suits (Hearts=1, Diamonds=3)
+		var suit_order : Dictionary = {
+			CardData.Suit.SPADES:   0,
+			CardData.Suit.HEARTS:   1,
+			CardData.Suit.CLUBS:    2,
+			CardData.Suit.DIAMONDS: 3,
+			CardData.Suit.JOKER:    4
+		}
+		var sa : int = suit_order.get(a.suit, 4)
+		var sb : int = suit_order.get(b.suit, 4)
+		if sa != sb:
+			return sa < sb
 		return a.rank_value < b.rank_value
 	)
 	for card in sorted:
@@ -636,8 +659,6 @@ func _update_action_buttons() -> void:
 	if btn_hint:      btn_hint.disabled       = not my_turn
 	if btn_open_sets:
 		btn_open_sets.disabled = not (my_turn and (play_phase or draw_phase) and not player.has_opened)
-		if not player.has_opened:
-			btn_open_sets.tooltip_text = "Select 9 cards (3 sequences) OR 14 cards (7 dublees)"
 	if btn_finish:
 		btn_finish.disabled = not (my_turn and play_phase and player.has_opened and player.has_seen_tiplu)
 
@@ -710,9 +731,7 @@ func _make_opponent_panel(player_index: int) -> PanelContainer:
 	return panel
 
 # ── FLOOR SETS DISPLAY ───────────────────────────────────
-# Shows the 3 sets player laid down to see the Tiplu
 func _refresh_floor_sets() -> void:
-	# Remove any existing floor set display
 	var existing := $UI.get_node_or_null("FloorSets")
 	if existing:
 		existing.queue_free()
@@ -720,50 +739,83 @@ func _refresh_floor_sets() -> void:
 	var player : PlayerData = GameState.get_my_player()
 	var all_sets : Array = []
 
-	# Combine tunnelas + open sets
+	# Tunnelas first, then open sets
 	for t in player.tunnelas:
-		all_sets.append({"cards": t, "label": "Tunnela"})
+		all_sets.append({"cards": t, "type": "Tunnela"})
 	for s in player.open_sets:
-		all_sets.append({"cards": s, "label": "Set"})
+		all_sets.append({"cards": s, "type": "Set"})
 
 	if all_sets.is_empty():
 		return
 
-	# Create floor sets container
-	var container     := HBoxContainer.new()
-	container.name    = "FloorSets"
+	var container := VBoxContainer.new()
+	container.name = "FloorSets"
 	container.z_index = 10
-
-	# Position it below the table center area
 	container.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	container.position = Vector2(170, 420)
+	container.position = Vector2(170, 350)
 
 	var title := Label.new()
-	title.text = "Your Floor: "
+	title.text = "Your Floor Sets:"
 	title.add_theme_font_size_override("font_size", 13)
 	title.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
 	container.add_child(title)
 
 	for set_info in all_sets:
-		# Separator between sets
-		var sep := Label.new()
-		sep.text = " | "
-		sep.add_theme_color_override("font_color", Color(0.5, 0.5, 0.5))
-		container.add_child(sep)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+
+		var type_lbl := Label.new()
+		type_lbl.text = set_info["type"] + ":"
+		type_lbl.add_theme_font_size_override("font_size", 11)
+		type_lbl.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
+		type_lbl.custom_minimum_size = Vector2(55, 0)
+		row.add_child(type_lbl)
 
 		var set_cards : Array = set_info["cards"]
 		for card in set_cards:
 			var c   : CardData = card as CardData
+			var btn := PanelContainer.new()
+			btn.custom_minimum_size = Vector2(40, 56)
+
+			var sb := StyleBoxFlat.new()
+			sb.bg_color = Color.WHITE
+			sb.border_width_left   = 1
+			sb.border_width_top    = 1
+			sb.border_width_right  = 1
+			sb.border_width_bottom = 1
+			sb.border_color = Color(0.3, 0.3, 0.3, 0.5)
+			sb.corner_radius_top_left      = 4
+			sb.corner_radius_top_right     = 4
+			sb.corner_radius_bottom_left   = 4
+			sb.corner_radius_bottom_right  = 4
+			sb.content_margin_left   = 4
+			sb.content_margin_right  = 4
+			sb.content_margin_top    = 2
+			sb.content_margin_bottom = 2
+			btn.add_theme_stylebox_override("panel", sb)
+
 			var lbl := Label.new()
-			lbl.text = "%s%s" % [c.rank_label(), c.suit_symbol()]
-			lbl.add_theme_font_size_override("font_size", 14)
+			lbl.text = "%s
+%s" % [c.rank_label(), c.suit_symbol()]
+			lbl.add_theme_font_size_override("font_size", 12)
+			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
 			if c.is_wild_joker:
 				lbl.add_theme_color_override("font_color", Color(0.5, 0.0, 0.8))
 			elif c.is_red:
-				lbl.add_theme_color_override("font_color", Color(0.961, 0.651, 0.137))
+				lbl.add_theme_color_override("font_color", Color(0.8, 0.05, 0.05))
 			else:
-				lbl.add_theme_color_override("font_color", Color(0.8, 0.8, 0.8))
-			container.add_child(lbl)
+				lbl.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
+
+			if c.role != CardData.Role.NORMAL and c.role != CardData.Role.WILD_JOKER:
+				lbl.text += "
+[%s]" % c.role_label()
+				lbl.add_theme_color_override("font_color", Color(0.7, 0.4, 0.0))
+
+			btn.add_child(lbl)
+			row.add_child(btn)
+
+		container.add_child(row)
 
 	$UI.add_child(container)
 

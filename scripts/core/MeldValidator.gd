@@ -281,11 +281,22 @@ func _check_tunnela(cards: Array[CardData]) -> ValidationResult:
 	if cards.size() != 3:
 		return ValidationResult.invalid()
 
-	# No wildcards
+	# Special case: 3 Wild Jokers = valid tunnela!
+	if cards.all(func(c: CardData): return c.is_wild_joker):
+		# Must be from different decks
+		var deck_indices_j := cards.map(func(c: CardData): return c.deck_index)
+		var unique_decks_j := {}
+		for idx in deck_indices_j:
+			if unique_decks_j.has(idx):
+				return ValidationResult.invalid()
+			unique_decks_j[idx] = true
+		return ValidationResult.valid("tunnela")
+
+	# No wildcards for normal tunnela
 	if cards.any(func(c: CardData): return c.is_wild_joker):
 		return ValidationResult.invalid()
 
-	var ref := cards[0]
+	var ref : CardData = cards[0]
 
 	# All must be same rank and same suit
 	if not cards.all(func(c: CardData): return c.same_face_as(ref)):
@@ -296,7 +307,7 @@ func _check_tunnela(cards: Array[CardData]) -> ValidationResult:
 	var unique_decks := {}
 	for idx in deck_indices:
 		if unique_decks.has(idx):
-			return ValidationResult.invalid()  # Duplicate deck!
+			return ValidationResult.invalid()
 		unique_decks[idx] = true
 
 	return ValidationResult.valid("tunnela")

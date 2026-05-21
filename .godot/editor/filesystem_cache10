@@ -1,20 +1,24 @@
 63f7b34db8d8cdea90c76aacccf841ec
-::res://::1779165062
+::res://::1779259714
+export_presets.cfg::TextFile::-1::1779259714::0::1::::<><><>0<>0<><>::
+Marriage Card Game.apple-touch-icon.png::CompressedTexture2D::127191426748380567::1779259714::1779259819::1::::<><><>0<>0<>614e7485fa4d81bf2842d293e6c3aaf1<>res://.godot/imported/Marriage Card Game.apple-touch-icon.png-aabcd02d7af313719cf971aca6330e26.ctex::
+Marriage Card Game.icon.png::CompressedTexture2D::5430849311860397623::1779259714::1779259819::1::::<><><>0<>0<>1e1c2906aedeaa40660faa79fe8650e9<>res://.godot/imported/Marriage Card Game.icon.png-071789aac04ba42a70859a0ef84d51ab.ctex::
+Marriage Card Game.png::CompressedTexture2D::7936844323740830928::1779259714::1779259819::1::::<><><>0<>0<>db0fb582d2c4bf57f94dff10842f6cef<>res://.godot/imported/Marriage Card Game.png-9bd7b6ffe113ffb8cb9be87ef9834fad.ctex::
 README.md::TextFile::-1::1778819279::0::1::::<><><>0<>0<><>::
 ::res://assets/::1778819279
 icon.svg::CompressedTexture2D::8785904010551151397::1778819279::1778819279::1::::<><><>0<>0<>705af690dd8755b83d2eb3689b82e202<>res://.godot/imported/icon.svg-56083ea2a1f1a4f1e49773bdc6d7826c.ctex::
 ::res://scenes/::1778819279
-::res://scenes/screens/::1779104810
-GameScene.tscn::PackedScene::3902148000953226799::1779104810::0::1::::<><><>0<>0<><>::uid://dpmjqti87haj6::::res://scripts/ui/GameScene.gd
+::res://scenes/screens/::1779174369
+GameScene.tscn::PackedScene::3902148000953226799::1779174369::0::1::::<><><>0<>0<><>::uid://dpmjqti87haj6::::res://scripts/ui/GameScene.gd
 MainMenu.tscn::PackedScene::-1::1778819279::0::1::::<><><>0<>0<><>::res://scripts/ui/MainMenu.gd
 ::res://scripts/::1779037889
-::res://scripts/core/::1779104679
+::res://scripts/core/::1779173928
 CardData.gd::GDScript::5430070402260211410::1779040905::0::1::::CardData<>Resource<><>0<>0<><>::
-CPUPlayer.gd::GDScript::2277374734350693680::1779104679::0::1::::CPUPlayer<>Node<><>0<>0<><>::
+CPUPlayer.gd::GDScript::2277374734350693680::1779173928::0::1::::CPUPlayer<>Node<><>0<>0<><>::
 DeckManager.gd::GDScript::6872408299715541946::1779100655::0::1::::<>Node<><>0<>0<><>::
-GameState.gd::GDScript::1664865894050135512::1779102724::0::1::::<>Node<><>0<>0<><>::
-MeldValidator.gd::GDScript::4644104144258656346::1779088781::0::1::::<>Node<><>0<>0<><>::
+GameState.gd::GDScript::1664865894050135512::1779173100::0::1::::<>Node<><>0<>0<><>::
+MeldValidator.gd::GDScript::4644104144258656346::1779173143::0::1::::<>Node<><>0<>0<><>::
 PlayerData.gd::GDScript::409665609762832643::1779040905::0::1::::PlayerData<>Resource<><>0<>0<><>::
-::res://scripts/ui/::1779104679
-GameScene.gd::GDScript::8237443276180378025::1779104679::0::1::::<>Node2D<><>0<>0<><>::
+::res://scripts/ui/::1779174369
+GameScene.gd::GDScript::8237443276180378025::1779174369::0::1::::<>Node2D<><>0<>0<><>::
 MainMenu.gd::GDScript::7239185207150906169::1778819279::0::1::::<>Control<><>0<>0<><>::

@@ -1,219 +1,325 @@
-[gd_scene format=3 uid="uid://bvuh2poug53wd"]
+[gd_scene load_steps=2 format=3 uid="uid://bvuh2poug53wd"]
 
 [ext_resource type="Script" uid="uid://dpmjqti87haj6" path="res://scripts/ui/GameScene.gd" id="1_cwy4v"]
 
-[node name="GameScene" type="Node2D" unique_id=881872453]
+[node name="GameScene" type="Node2D"]
 script = ExtResource("1_cwy4v")
 
-[node name="UI" type="CanvasLayer" parent="." unique_id=1736084633]
+[node name="UI" type="CanvasLayer" parent="."]
 
-[node name="TopBar" type="PanelContainer" parent="UI" unique_id=1303854238]
-anchors_preset = -1
+[node name="TopBar" type="PanelContainer" parent="UI"]
+anchors_preset = 10
 anchor_right = 1.0
-offset_bottom = 44.0
+offset_bottom = 52.0
 grow_horizontal = 2
-pivot_offset = Vector2(0, 44)
 
-[node name="TopBarHBox" type="HBoxContainer" parent="UI/TopBar" unique_id=299936533]
+[node name="TopBarHBox" type="HBoxContainer" parent="UI/TopBar"]
 layout_mode = 2
+theme_override_constants/separation = 14
 
-[node name="TurnLabel" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=5829908]
+[node name="TurnLabel" type="Label" parent="UI/TopBar/TopBarHBox"]
 layout_mode = 2
-text = "🟢 Your Turn"
+size_flags_vertical = 4
+text = "Your Turn"
 
-[node name="PhaseLabel" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=2146697674]
+[node name="PhaseLabel" type="Label" parent="UI/TopBar/TopBarHBox"]
 layout_mode = 2
-text = "Phase: Draw"
+size_flags_vertical = 4
+text = "Draw"
 
-[node name="DeckCount" type="Label" parent="UI/TopBar/TopBarHBox" unique_id=1163475928]
+[node name="DeckCount" type="Label" parent="UI/TopBar/TopBarHBox"]
 layout_mode = 2
-text = "Deck: 162"
+size_flags_vertical = 4
+text = "Deck: 0"
 
-[node name="Spacer" type="Control" parent="UI/TopBar/TopBarHBox" unique_id=257697658]
+[node name="Spacer" type="Control" parent="UI/TopBar/TopBarHBox"]
 layout_mode = 2
 size_flags_horizontal = 3
 
-[node name="BtnQuit" type="Button" parent="UI/TopBar/TopBarHBox" unique_id=105469673]
+[node name="BtnQuit" type="Button" parent="UI/TopBar/TopBarHBox"]
 layout_mode = 2
-text = "Quit"
+text = "✕  Leave table"
 
-[node name="OpponentsArea" type="HBoxContainer" parent="UI" unique_id=520957922]
+[node name="OpponentsArea" type="HBoxContainer" parent="UI"]
 anchors_preset = -1
-anchor_top = 0.05
-anchor_right = 1.0
-anchor_bottom = 0.2
+anchor_left = 0.02
+anchor_top = 0.075
+anchor_right = 0.98
+anchor_bottom = 0.235
 grow_horizontal = 2
-grow_vertical = 2
+theme_override_constants/separation = 18
+alignment = 1
 
-[node name="TableCenter" type="VBoxContainer" parent="UI" unique_id=1568855441]
+[node name="TableCenter" type="VBoxContainer" parent="UI"]
 anchors_preset = -1
-anchor_left = 0.1
-anchor_top = 0.22
-anchor_right = 0.9
-anchor_bottom = 0.65
-offset_right = 40.0
-offset_bottom = 40.0
+anchor_left = 0.15
+anchor_top = 0.25
+anchor_right = 0.85
+anchor_bottom = 0.555
+grow_horizontal = 2
+theme_override_constants/separation = 8
+alignment = 1
 
-[node name="StatusLabel" type="Label" parent="UI/TableCenter" unique_id=140408905]
+[node name="StatusLabel" type="Label" parent="UI/TableCenter"]
 layout_mode = 2
-text = "Draw a card to start"
+size_flags_horizontal = 4
+text = "Welcome to the table"
+horizontal_alignment = 1
 
-[node name="PilesRow" type="HBoxContainer" parent="UI/TableCenter" unique_id=812670741]
+[node name="PilesRow" type="HBoxContainer" parent="UI/TableCenter"]
 layout_mode = 2
+theme_override_constants/separation = 56
+alignment = 1
 
-[node name="DeckPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow" unique_id=393236688]
+[node name="DeckPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow"]
 layout_mode = 2
+theme_override_constants/separation = 6
+alignment = 1
 
-[node name="DeckPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=1955216071]
+[node name="DeckPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DeckPile"]
 layout_mode = 2
 text = "DECK"
+horizontal_alignment = 1
 
-[node name="BtnDrawDeck" type="Button" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=69520643]
+[node name="DeckSlot" type="Control" parent="UI/TableCenter/PilesRow/DeckPile"]
+custom_minimum_size = Vector2(92, 128)
 layout_mode = 2
-text = "🂠 Draw"
+mouse_filter = 2
 
-[node name="DeckCount" type="Label" parent="UI/TableCenter/PilesRow/DeckPile" unique_id=821839945]
+[node name="BtnDrawDeck" type="Button" parent="UI/TableCenter/PilesRow/DeckPile"]
+layout_mode = 2
+text = "Draw"
+
+[node name="DeckCount" type="Label" parent="UI/TableCenter/PilesRow/DeckPile"]
+visible = false
 layout_mode = 2
 
-[node name="DiscardPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow" unique_id=1394315775]
+[node name="DiscardPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow"]
 layout_mode = 2
+theme_override_constants/separation = 6
+alignment = 1
 
-[node name="DiscardPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=955459679]
+[node name="DiscardPileLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile"]
 layout_mode = 2
 text = "DISCARD"
+horizontal_alignment = 1
 
-[node name="DiscardLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=2071571986]
+[node name="DiscardSlot" type="Control" parent="UI/TableCenter/PilesRow/DiscardPile"]
+custom_minimum_size = Vector2(92, 128)
 layout_mode = 2
-text = "empty"
+mouse_filter = 2
 
-[node name="BtnDrawDiscard" type="Button" parent="UI/TableCenter/PilesRow/DiscardPile" unique_id=1161902552]
+[node name="BtnDrawDiscard" type="Button" parent="UI/TableCenter/PilesRow/DiscardPile"]
 layout_mode = 2
 text = "Pick Up"
 
-[node name="TipluLabel" type="Label" parent="UI/TableCenter" unique_id=490443000]
+[node name="DiscardLabel" type="Label" parent="UI/TableCenter/PilesRow/DiscardPile"]
 layout_mode = 2
-text = "Tiplu: ?"
+horizontal_alignment = 1
 
-[node name="HandArea" type="VBoxContainer" parent="UI" unique_id=619733186]
-custom_minimum_size = Vector2(0, 120)
+[node name="TipluPile" type="VBoxContainer" parent="UI/TableCenter/PilesRow"]
+layout_mode = 2
+theme_override_constants/separation = 6
+alignment = 1
+
+[node name="TipluPileLabel" type="Label" parent="UI/TableCenter/PilesRow/TipluPile"]
+layout_mode = 2
+text = "TIPLU"
+horizontal_alignment = 1
+
+[node name="TipluSlot" type="Control" parent="UI/TableCenter/PilesRow/TipluPile"]
+custom_minimum_size = Vector2(92, 128)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="TipluCaption" type="Label" parent="UI/TableCenter/PilesRow/TipluPile"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+text = "Show 3 sets to see it"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="TipluLabel" type="Label" parent="UI/TableCenter"]
+layout_mode = 2
+size_flags_horizontal = 4
+horizontal_alignment = 1
+
+[node name="HandArea" type="VBoxContainer" parent="UI"]
 anchors_preset = -1
-anchor_top = 0.65
-anchor_right = 1.0
-anchor_bottom = 0.87
-offset_right = 40.0
-offset_bottom = 40.0
+anchor_left = 0.015
+anchor_top = 0.655
+anchor_right = 0.985
+anchor_bottom = 0.885
+grow_horizontal = 2
+theme_override_constants/separation = 2
 
-[node name="HandLabel" type="Label" parent="UI/HandArea" unique_id=1784276996]
+[node name="HandLabel" type="Label" parent="UI/HandArea"]
 layout_mode = 2
-text = "Your Hand (21 cards)"
+size_flags_horizontal = 4
+text = "Your Hand"
+horizontal_alignment = 1
 
-[node name="HandScroll" type="ScrollContainer" parent="UI/HandArea" unique_id=2074780622]
-custom_minimum_size = Vector2(0, 100)
+[node name="HandScroll" type="ScrollContainer" parent="UI/HandArea"]
+custom_minimum_size = Vector2(0, 140)
 layout_mode = 2
+size_flags_vertical = 3
+vertical_scroll_mode = 0
 
-[node name="HandContainer" type="HBoxContainer" parent="UI/HandArea/HandScroll" unique_id=967640769]
+[node name="HandContainer" type="HBoxContainer" parent="UI/HandArea/HandScroll"]
 layout_mode = 2
 size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = -8
+alignment = 1
 
-[node name="ActionBar" type="HBoxContainer" parent="UI" unique_id=706785150]
+[node name="ActionBar" type="HBoxContainer" parent="UI"]
 anchors_preset = -1
-anchor_top = 0.87
+anchor_top = 0.895
+anchor_right = 1.0
+anchor_bottom = 0.98
+grow_horizontal = 2
+theme_override_constants/separation = 12
+alignment = 1
+
+[node name="BtnOpenSets" type="Button" parent="UI/ActionBar"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+text = "Show Sets"
+
+[node name="BtnFinish" type="Button" parent="UI/ActionBar"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+text = "Finish"
+
+[node name="BtnDiscard" type="Button" parent="UI/ActionBar"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+text = "Throw"
+
+[node name="BtnHint" type="Button" parent="UI/ActionBar"]
+custom_minimum_size = Vector2(130, 0)
+layout_mode = 2
+text = "Hint"
+
+[node name="CutPanel" type="Panel" parent="UI"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -260.0
+offset_top = -190.0
+offset_right = 260.0
+offset_bottom = 150.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="CutVBox" type="VBoxContainer" parent="UI/CutPanel"]
+layout_mode = 1
+anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_right = 40.0
-offset_bottom = 40.0
+offset_left = 24.0
+offset_top = 20.0
+offset_right = -24.0
+offset_bottom = -20.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 14
+alignment = 1
 
-[node name="BtnOpenSets" type="Button" parent="UI/ActionBar" unique_id=130088109]
-layout_mode = 2
-text = "📋 Show Sets"
-
-[node name="BtnFinish" type="Button" parent="UI/ActionBar" unique_id=517170739]
-layout_mode = 2
-text = "🏆 Finish"
-
-[node name="BtnDiscard" type="Button" parent="UI/ActionBar" unique_id=1346388974]
-layout_mode = 2
-text = "✕ Discard"
-
-[node name="BtnHint" type="Button" parent="UI/ActionBar" unique_id=2071587926]
-layout_mode = 2
-text = "💡 Hint"
-
-[node name="CutPanel" type="Panel" parent="UI" unique_id=1004334315]
-anchors_preset = -1
-anchor_left = 0.25
-anchor_top = 0.3
-anchor_right = 0.75
-anchor_bottom = 0.7
-offset_right = 40.0
-offset_bottom = 40.0
-
-[node name="CutVBox" type="VBoxContainer" parent="UI/CutPanel" unique_id=2057756949]
-layout_mode = 0
-offset_right = 40.0
-offset_bottom = 40.0
-
-[node name="CutLabel" type="Label" parent="UI/CutPanel/CutVBox" unique_id=1274873577]
+[node name="CutLabel" type="Label" parent="UI/CutPanel/CutVBox"]
 layout_mode = 2
 text = "Cut the deck — choose a pile!"
+horizontal_alignment = 1
 
-[node name="HBox" type="HBoxContainer" parent="UI/CutPanel/CutVBox" unique_id=1294373173]
+[node name="HBox" type="HBoxContainer" parent="UI/CutPanel/CutVBox"]
 layout_mode = 2
+theme_override_constants/separation = 48
+alignment = 1
 
-[node name="BtnCutLeft" type="Button" parent="UI/CutPanel/CutVBox/HBox" unique_id=1573499253]
+[node name="BtnCutLeft" type="Button" parent="UI/CutPanel/CutVBox/HBox"]
+custom_minimum_size = Vector2(150, 190)
 layout_mode = 2
-text = "Left\\n(? cards)"
+text = "Left"
 
-[node name="BtnCutRight" type="Button" parent="UI/CutPanel/CutVBox/HBox" unique_id=482309440]
+[node name="BtnCutRight" type="Button" parent="UI/CutPanel/CutVBox/HBox"]
+custom_minimum_size = Vector2(150, 190)
 layout_mode = 2
-text = "Right\\n(? cards)"
+text = "Right"
 
-[node name="TunnelPanel" type="Panel" parent="UI" unique_id=1402947570]
-anchors_preset = -1
-anchor_left = 0.25
-anchor_top = 0.3
-anchor_right = 0.75
-anchor_bottom = 0.7
+[node name="TunnelPanel" type="Panel" parent="UI"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -270.0
+offset_top = -190.0
+offset_right = 270.0
+offset_bottom = 10.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="TunnelVBox" type="VBoxContainer" parent="UI/TunnelPanel" unique_id=1429748046]
-layout_mode = 0
-offset_right = 40.0
-offset_bottom = 40.0
+[node name="TunnelVBox" type="VBoxContainer" parent="UI/TunnelPanel"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 24.0
+offset_top = 18.0
+offset_right = -24.0
+offset_bottom = -18.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 12
+alignment = 1
 
-[node name="You have a Tunnela! Declare it?" type="Label" parent="UI/TunnelPanel/TunnelVBox" unique_id=343612209]
+[node name="TunnelaLabel" type="Label" parent="UI/TunnelPanel/TunnelVBox"]
 layout_mode = 2
+text = "You have a Tunnela!
+Select the 3 identical cards in your hand, then declare it."
+horizontal_alignment = 1
 
-[node name="BtnDeclareTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox" unique_id=166927776]
+[node name="BtnDeclareTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox"]
 layout_mode = 2
-text = "✅ Declare Tunnela"
+text = "Declare Tunnela"
 
-[node name="BtnSkipTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox" unique_id=2102317026]
+[node name="BtnSkipTunnela" type="Button" parent="UI/TunnelPanel/TunnelVBox"]
 layout_mode = 2
-text = "Skip"
+text = "Start Play  ▶"
 
-[node name="WinPanel" type="Panel" parent="UI" unique_id=347738914]
-anchors_preset = -1
-anchor_left = 0.2
-anchor_top = 0.15
-anchor_right = 0.8
-anchor_bottom = 0.85
+[node name="WinPanel" type="Panel" parent="UI"]
+anchors_preset = 15
+anchor_left = 0.18
+anchor_top = 0.07
+anchor_right = 0.82
+anchor_bottom = 0.95
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="WinVBox" type="VBoxContainer" parent="UI/WinPanel" unique_id=1718852048]
-layout_mode = 0
-offset_right = 40.0
-offset_bottom = 40.0
+[node name="WinVBox" type="VBoxContainer" parent="UI/WinPanel"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 28.0
+offset_top = 20.0
+offset_right = -28.0
+offset_bottom = -20.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 10
 
-[node name="WinLabel" type="Label" parent="UI/WinPanel/WinVBox" unique_id=2144435795]
+[node name="WinLabel" type="Label" parent="UI/WinPanel/WinVBox"]
 layout_mode = 2
-text = "Player Wins! 🎉"
+text = "Player Wins!"
+horizontal_alignment = 1
 
-[node name="ScoresContainer" type="VBoxContainer" parent="UI/WinPanel/WinVBox" unique_id=842015033]
+[node name="ScoresContainer" type="VBoxContainer" parent="UI/WinPanel/WinVBox"]
 layout_mode = 2
+size_flags_vertical = 3
 
-[node name="BtnPlayAgain" type="Button" parent="UI/WinPanel/WinVBox" unique_id=282586003]
+[node name="BtnPlayAgain" type="Button" parent="UI/WinPanel/WinVBox"]
 layout_mode = 2
-text = "🏠 Main Menu"
+text = "Play Again"

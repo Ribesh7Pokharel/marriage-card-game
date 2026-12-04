@@ -2,26 +2,24 @@ extends Node
 
 # ═══════════════════════════════════════════════════════
 #  GameState.gd  (Autoload singleton)
-#  What it does: The BRAIN of the game.
-#  Every action a player takes goes through here.
-#  It coordinates DeckManager, MeldValidator, and PlayerData.
+#  The BRAIN of the game — every rule is enforced here.
 #
-#  LEARNING: This is the "Model" in MVC pattern.
-#  - Model (GameState) = data + rules
-#  - View (scenes)     = visuals
-#  - Controller (UI scripts) = handles input
+#  Offline / online host: this runs the real game.
+#  Online client: every action is forwarded to the host
+#  (NetworkManager), and the host sends back a snapshot
+#  of what this player is allowed to see.
 #
-#  Because this is an Autoload, any scene can access it
-#  directly: GameState.draw_card(0)
-#  No need to find the node or pass references around.
+#  Rules follow the "Marriage: How to Play" rule book:
+#    • Turn: draw (deck or the latest discard), optionally
+#      show sets, then throw one card.
+#    • Open BEFORE drawing → cut straight away, then play
+#      your turn. Open AFTER drawing → throw, then cut.
+#    • Only the latest discard can be taken, only by the
+#      next player; once they draw from the deck it's dead.
 # ═══════════════════════════════════════════════════════
 
 
 # ── SIGNALS ─────────────────────────────────────────────
-# LEARNING: Signals are how GameState tells the UI what
-# happened. The UI never calls GameState directly for
-# display — it listens to signals and reacts.
-
 signal game_started
 signal game_over(winner_index: int)
 signal turn_changed(player_index: int)
@@ -40,37 +38,38 @@ signal scores_calculated(results: Array)
 
 signal status_message(message: String, is_error: bool)
 
+# Online only
+signal state_synced                  # Client: a new snapshot arrived
+signal seat_became_cpu(seat: int)    # Host: a player left, a CPU takes over
+
 
 # ── GAME PHASES ─────────────────────────────────────────
-# LEARNING: The game has distinct phases. Using an enum
-# prevents bugs — you can't accidentally set phase to
-# a string like "drwa" (typo). The compiler catches it.
-
 enum Phase {
 	WAITING,          # Not started yet
-	SETUP,            # Players picking cards for seating
+	SETUP,            # (unused)
 	TUNNELA_WINDOW,   # Brief window to declare tunnelas
 	DRAW,             # Current player must draw
-	PLAY,             # Current player can meld/discard
+	PLAY,             # Current player can show sets / finish / discard
 	CUT_WINDOW,       # Player choosing which pile to cut
 	GAME_OVER         # Game has ended
 }
 
 
-# ── REFERENCES TO OTHER SYSTEMS ─────────────────────────
-# LEARNING: We get these in _ready() using the autoload names.
-# They're set up in project.godot under [autoload].
-
+# ── REFERENCES ──────────────────────────────────────────
 var deck_manager   : DeckManager    = null
 var meld_validator : MeldValidator  = null
 
 
 # ── GAME CONFIGURATION ──────────────────────────────────
-var num_players    : int  = 2
-var is_multiplayer : bool = false
-var local_player   : int  = 0   # Which seat is "you"
-var game_mode      : String = "normal"  # "normal", "murder", "kidnap"
-var rate_per_point : int  = 10  # Money per point
+var num_players    : int   = 2
+var is_multiplayer : bool  = false
+var local_player   : int   = 0      # Which seat is "you" on this computer
+var seat_names     : Array = []     # Online: names per seat
+var human_seats    : Array = [0]    # Seats controlled by people (others are CPU)
+
+# Kept for compatibility with older callers
+var game_mode      : String = "normal"
+var rate_per_point : int    = 1
 
 
 # ── LIVE GAME STATE ─────────────────────────────────────
@@ -78,13 +77,25 @@ var players        : Array[PlayerData] = []
 var current_player : int   = 0
 var phase          : Phase = Phase.WAITING
 var turn_number    : int   = 0
-
-# Track who has opened (shown 3 sets)
-# This determines who can pick up discarded jokers
 var players_who_opened : Array[int] = []
+var cutter_index   : int = -1   # Player who must cut (after their discard)
 
-# The player currently waiting to cut
-var cutter_index   : int = -1
+var last_scores    : Array = []  # Results of the finished game
+var winner_index   : int   = -1
+
+# Seat currently performing an action (CPU or remote player), -1 = local UI.
+# Used so error messages only show to the person who caused them.
+var acting_seat    : int   = -1
+
+# Dealer rotates one seat each game; the player after the dealer starts
+var dealer_index   : int   = -1
+var seat_pick_text : String = ""   # Result of the seating pick (first game)
+
+# RULE: only the latest discard is live, and only for the next player
+var discard_live   : bool  = true
+
+# Opened before drawing → after the cut, the same player plays their turn
+var _resume_draw_after_cut : bool = false
 
 
 # ══════════════════════════════════════════════════════════
@@ -92,105 +103,178 @@ var cutter_index   : int = -1
 # ══════════════════════════════════════════════════════════
 
 func _ready() -> void:
-	# Get references to other autoloads
-	# LEARNING: get_node("/root/Name") gets an autoload by name
 	deck_manager   = get_node("/root/DeckManager")
 	meld_validator = get_node("/root/MeldValidator")
-
-	# Connect to DeckManager signals
 	deck_manager.tiplu_revealed.connect(_on_tiplu_revealed)
 	deck_manager.waiting_for_cut.connect(_on_waiting_for_cut)
+
+
+func is_client() -> bool:
+	return is_multiplayer and NetworkManager.is_client()
+
+
+func is_seat_human(seat: int) -> bool:
+	return human_seats.has(seat)
 
 
 func start_game(
 	p_num_players  : int    = 2,
 	p_multiplayer  : bool   = false,
-	p_game_mode    : String = "normal",
-	p_rate         : int    = 10
+	_p_game_mode   : String = "normal",
+	_p_rate        : int    = 1
 ) -> void:
+	var seats_changed : bool = num_players != p_num_players or players.size() != p_num_players
 	num_players    = p_num_players
 	is_multiplayer = p_multiplayer
-	game_mode      = p_game_mode
-	rate_per_point = p_rate
+	rate_per_point = GameConfig.rate_per_point
+	game_mode      = GameConfig.game_mode
 	turn_number    = 0
+	current_player = 0
 	cutter_index   = -1
+	discard_live   = true
+	_resume_draw_after_cut = false
+	acting_seat    = -1
+	last_scores    = []
+	winner_index   = -1
 	players_who_opened.clear()
+	if not is_multiplayer:
+		human_seats = [local_player]
 
-	# Create player data objects
 	players.clear()
 	for i in num_players:
 		var p              := PlayerData.new()
 		p.player_index     = i
-		p.player_name      = "You" if i == 0 else "CPU %d" % i
-		p.is_human         = (i == 0) if not is_multiplayer else true
+		p.is_human         = is_seat_human(i)
+		if i < seat_names.size() and is_multiplayer:
+			p.player_name  = seat_names[i]
+		elif i == local_player and not is_multiplayer:
+			p.player_name  = "You"
+		else:
+			p.player_name  = "CPU %d" % i
+		p.tunnelas_declared = not p.is_human   # CPUs are always "ready"
+		p.set_meta("picked_up_id", "")
 		players.append(p)
 
-	# Build and shuffle the deck
+	# Dealer: picked by blind seat-pick the first time, then passes one seat each game
 	deck_manager.build_and_shuffle()
+	if dealer_index < 0 or seats_changed or dealer_index >= num_players:
+		dealer_index = _seat_pick()
+	else:
+		dealer_index = (dealer_index + 1) % num_players
+		seat_pick_text = ""
+	current_player = (dealer_index + 1) % num_players
 
-	# Deal 21 cards to each player
 	var hands := deck_manager.deal(num_players)
 	for i in num_players:
 		players[i].hand = hands[i]
 
-	# Enter tunnela window — players can declare tunnelas
 	_set_phase(Phase.TUNNELA_WINDOW)
 	emit_signal("game_started")
-
-	# Start with player 0
-	current_player = 0
 	emit_signal("turn_changed", current_player)
-
-	_status("Game started! Declare any Tunnelas before play begins.")
+	if seat_pick_text != "":
+		_status(seat_pick_text)
+	var dealer_name : String = players[dealer_index].player_name
+	var first_name  : String = players[current_player].player_name
+	_status("%s %s. %s %s first. Declare any Tunnelas before play begins." % [
+		dealer_name, "deal" if dealer_name == "You" else "deals",
+		first_name, "play" if first_name == "You" else "plays"])
 	print("[GameState] Game started with %d players" % num_players)
 
 
+# RULE (seating): everyone blindly picks a card; highest is Wild Joker, then
+# A, K, Q … 2. The lowest card deals. Identical cards pick again.
+func _seat_pick() -> int:
+	var order := func(c: CardData) -> int:
+		if c.is_wild_joker: return 100
+		return 14 if c.rank == CardData.Rank.ACE else c.rank_value
+	for _attempt in 20:
+		var picks : Array = []
+		var pool : Array[CardData] = deck_manager.draw_pile.duplicate()
+		pool.shuffle()
+		for i in num_players:
+			picks.append(pool[i])
+		var values : Array = picks.map(func(c): return order.call(c))
+		var lowest : int = values.min()
+		if values.count(lowest) > 1:
+			continue   # Tie for dealer → pick again
+		var parts : Array[String] = []
+		for i in num_players:
+			parts.append("%s %s" % [players[i].player_name, picks[i].display_name()])
+		var dealer : int = values.find(lowest)
+		seat_pick_text = "Seat pick: %s → lowest card deals." % ", ".join(parts)
+		return dealer
+	seat_pick_text = ""
+	return randi() % num_players
+
+
+# Online client: actions go to the host instead of running here.
+func _forward(method: String, args: Array) -> bool:
+	if is_client():
+		NetworkManager.send_action(method, args)
+		return true
+	return false
+
+
 # ══════════════════════════════════════════════════════════
-#  TUNNELA DECLARATION
-#  Must happen BEFORE any draw or discard
+#  TUNNELA WINDOW
 # ══════════════════════════════════════════════════════════
 
 func declare_tunnela(player_index: int, card_ids: Array) -> bool:
+	if _forward("declare_tunnela", [player_index, card_ids]): return true
 	if phase != Phase.TUNNELA_WINDOW:
 		_status("Tunnelas can only be declared at the very start!", true)
 		return false
 
 	var player := players[player_index]
-
-	if player.tunnelas_declared:
-		_status("You have already declared your tunnelas!", true)
+	var cards  := _get_cards_from_hand(player_index, card_ids)
+	if cards.size() != 3 or card_ids.size() != 3:
+		_status("Select exactly 3 cards for a Tunnela!", true)
 		return false
 
-	# Collect the cards
-	var cards := _get_cards_from_hand(player_index, card_ids)
-	if cards.is_empty() and not card_ids.is_empty():
-		_status("Cards not found in hand!", true)
-		return false
-
-	# Validate as tunnela
 	var result := meld_validator.validate_for_opening(cards)
 	if not result.is_valid or result.meld_type != "tunnela":
 		_status("Not a valid Tunnela! Need 3 identical cards (same rank + suit).", true)
 		return false
 
-	# Remove from hand and add to tunnelas
 	for card in cards:
 		player.remove_card(card)
 	player.tunnelas.append(cards)
-	player.tunnelas_declared = true
 
 	emit_signal("tunnela_declared", player_index, cards)
-	_status("Tunnela declared by %s!" % player.player_name)
+	_status("%s declared a Tunnela!" % player.player_name)
 	return true
 
 
+# A person says they're done declaring. Play starts when every person is ready.
+func player_ready(player_index: int) -> bool:
+	if _forward("player_ready", [player_index]): return true
+	if phase != Phase.TUNNELA_WINDOW:
+		return false
+	players[player_index].tunnelas_declared = true
+	_check_all_ready()
+	return true
+
+
+func _check_all_ready() -> void:
+	if phase != Phase.TUNNELA_WINDOW:
+		return
+	var waiting : Array[String] = []
+	for p in players:
+		if not p.tunnelas_declared:
+			waiting.append(p.player_name)
+	if waiting.is_empty():
+		end_tunnela_window()
+	else:
+		_status("Waiting for %s to start..." % ", ".join(waiting))
+
+
 func end_tunnela_window() -> void:
-	# Mark all players as having passed tunnela window
+	if phase != Phase.TUNNELA_WINDOW:
+		return
 	for p in players:
 		p.tunnelas_declared = true
-
-	# Begin actual play
 	_set_phase(Phase.DRAW)
+	emit_signal("turn_changed", current_player)
 	_status("Play begins! %s draws first." % players[current_player].player_name)
 
 
@@ -199,120 +283,126 @@ func end_tunnela_window() -> void:
 # ══════════════════════════════════════════════════════════
 
 func draw_from_deck(player_index: int) -> bool:
+	if _forward("draw_from_deck", [player_index]): return true
 	if not _validate_turn(player_index, Phase.DRAW):
 		return false
 
 	var card := deck_manager.draw_from_deck()
 	if not card:
+		_status("The deck is empty!", true)
 		return false
+	# RULE: the discard you passed on is out of the game for good
+	discard_live = false
 
 	players[player_index].hand.append(card)
+	players[player_index].set_meta("picked_up_id", "")
 	_set_phase(Phase.PLAY)
-
 	emit_signal("card_drawn", player_index, card)
-	_status("Drew a card from the deck.")
+	_status("%s drew from the deck." % players[player_index].player_name)
 	return true
 
 
 func pick_up_discard(player_index: int) -> bool:
+	if _forward("pick_up_discard", [player_index]): return true
 	if not _validate_turn(player_index, Phase.DRAW):
 		return false
 
-	if deck_manager.discard_pile.is_empty():
+	var top : CardData = deck_manager.top_discard()
+	if top == null:
 		_status("Discard pile is empty!", true)
-		return false
-
-	var top : CardData = deck_manager.top_discard()
-
-	# Wild Joker pickup rule: only seen players can pick up wild jokers
-	# BUT: if tiplu not revealed yet, anyone can pick up (including jokers)
-	if top and top.is_wild_joker and deck_manager.has_tiplu_been_revealed():
-		if not _can_pick_up_wildcard_discard(player_index):
-			_status("You cannot pick up a Joker until you have seen the Tiplu!", true)
-			return false
-
-	var card := deck_manager.pick_up_discard()
-	if not card:
-		return false
-
-	players[player_index].hand.append(card)
-	# Remember which card was picked up (can't discard it same turn)
-	players[player_index].set_meta("picked_up_id", card.unique_id)
-	_set_phase(Phase.PLAY)
-
-	emit_signal("card_drawn", player_index, card)
-	_status("Picked up %s from discard." % card.display_name())
-	return true
-
-
-func _can_pick_up_wildcard_discard(player_index: int) -> bool:
-	# RULE: A joker/wildcard discard can be picked up by next player ONLY if:
-	# They have seen the Tiplu
-	# OR the card is not actually a wildcard (just looks like one before tiplu revealed)
-	var top : CardData = deck_manager.top_discard()
-	if not top:
-		return false
-	
-	# Wild Jokers - only seen players can pick up
-	if top.is_wild_joker:
-		return players[player_index].has_seen_tiplu
-	
-	# Other cards - anyone can pick up (role only matters after tiplu revealed)
-	return true
-
-
-# ══════════════════════════════════════════════════════════
-#  PLAY PHASE — OPENING (showing 3 sets to see Tiplu)
-# ══════════════════════════════════════════════════════════
-
-func show_opening_sets(player_index: int, sets: Array) -> bool:
-	if player_index != current_player:
-		_status("It's not your turn!", true)
-		return false
-
-	if phase != Phase.PLAY and phase != Phase.DRAW:
-		_status("Cannot show sets right now!", true)
 		return false
 
 	var player := players[player_index]
 
+	# RULE: only the latest discard, and only by the next player
+	if not discard_live:
+		_status("That discard is dead — draw from the deck.", true)
+		return false
+
+	var first_turn : bool = turn_number == 0   # Dealer's choice card: anything goes
+
+	# RULE: a discarded joker can only be taken if you have opened and seen the
+	# Tiplu and no other player has opened
+	if not first_turn and _is_joker_card(top):
+		var others_opened := false
+		for idx in players_who_opened:
+			if idx != player_index:
+				others_opened = true
+		if not player.has_seen_tiplu or others_opened:
+			_status("You can't pick up a joker now — only a player who has seen the Tiplu, when nobody else has opened.", true)
+			return false
+
+	# RULE: Dublee players may only take a discard that completes a Dublee
+	if player.is_dublee_play:
+		var pairs := false
+		for h in player.hand:
+			var pair : Array[CardData] = [h, top]
+			if meld_validator.validate_dublee(pair).is_valid:
+				pairs = true
+				break
+		if not pairs:
+			_status("Playing Dublees: you may only pick up a discard that completes a Dublee.", true)
+			return false
+
+	var card := deck_manager.pick_up_discard()
+	player.hand.append(card)
+	player.set_meta("picked_up_id", card.unique_id)   # Can't throw it this turn
+	_set_phase(Phase.PLAY)
+	emit_signal("card_drawn", player_index, card)
+	_status("%s picked up %s from the discard pile." % [player.player_name, card.display_name()])
+	return true
+
+
+# A joker for pickup purposes: Wild Jokers always, Tiplu-related cards once revealed
+func _is_joker_card(card: CardData) -> bool:
+	if card.is_wild_joker:
+		return true
+	return deck_manager.has_tiplu_been_revealed() and card.role != CardData.Role.NORMAL
+
+
+# ══════════════════════════════════════════════════════════
+#  SHOWING SETS (to see the Tiplu)
+# ══════════════════════════════════════════════════════════
+
+func show_opening_sets(player_index: int, sets: Array) -> bool:
+	if _forward("show_opening_sets", [player_index, sets]): return true
+	if not _validate_open_turn(player_index):
+		return false
+
+	var player := players[player_index]
 	if player.has_opened:
-		_status("You have already opened!", true)
+		_status("You have already shown your sets!", true)
 		return false
 
-	# RULE: Tunnelas count toward 3 sets needed
-	# So minimum sets to show = 3 - tunnelas already shown
+	# RULE: Tunnelas declared at the start count toward the 3 sets
 	var tunnela_count : int = player.tunnelas.size()
-	var sets_needed   : int = 3 - tunnela_count
-	
+	var sets_needed   : int = max(0, 3 - tunnela_count)
 	if sets.size() < sets_needed:
-		_status("You have %d tunnela(s)! Show %d more sequence(s) to open." % [
-			tunnela_count, sets_needed
-		], true)
+		_status("Show %d pure sequence(s) / tunnela(s) to see the Tiplu." % sets_needed, true)
 		return false
 
-	# Validate each set
 	var validated_sets : Array = []
+	var used : Dictionary = {}
 	for set_ids in sets:
 		var cards := _get_cards_from_hand(player_index, set_ids)
-		if cards.size() < 3:
-			_status("Each set needs at least 3 cards!", true)
+		if cards.size() < 3 or cards.size() != set_ids.size():
+			_status("Each set needs at least 3 cards from your hand!", true)
 			return false
-
-		var result := meld_validator.validate_for_opening(cards)
-		if not result.is_valid:
-			_status("Invalid set! Only Pure Sequences and Tunnelas allowed for opening.", true)
+		for c in cards:
+			if used.has(c.unique_id):
+				_status("A card can only be used in one set!", true)
+				return false
+			used[c.unique_id] = true
+		if not meld_validator.validate_for_opening(cards).is_valid:
+			_status("Only Pure Sequences and Tunnelas can be shown to see the Tiplu.", true)
 			return false
-
 		validated_sets.append(cards)
 
-	# Verify total sets including tunnelas = 3
-	var total_sets : int = validated_sets.size() + tunnela_count
-	if total_sets < 3:
-		_status("Need %d more sequence(s) to open!" % (3 - total_sets), true)
+	# RULE: you still need a card left to throw
+	if player.hand.size() - used.size() < 1:
+		_status("You must keep one card to throw!", true)
 		return false
 
-	# Remove cards from hand and store in open_sets
 	for set_cards in validated_sets:
 		for card in set_cards:
 			player.remove_card(card)
@@ -320,54 +410,39 @@ func show_opening_sets(player_index: int, sets: Array) -> bool:
 
 	player.has_opened = true
 	players_who_opened.append(player_index)
-	cutter_index = player_index
-
 	emit_signal("player_opened", player_index, player.open_sets)
-
-	# RULE: If shown BEFORE drawing (DRAW phase) = cut immediately
-	# If shown AFTER drawing (PLAY phase) = must discard first then cut
-	if phase == Phase.DRAW:
-		# Shown at start of turn before drawing - cut immediately
-		_status("%s opened! Cut the deck to reveal the Tiplu." % player.player_name)
-		deck_manager.initiate_cut()
-		_set_phase(Phase.CUT_WINDOW)
-		emit_signal("cut_initiated", player_index)
-	else:
-		# Shown after drawing - must discard first
-		_set_phase(Phase.PLAY)
-		_status("%s opened! Discard 1 card, then you'll cut the deck." % player.player_name)
-		emit_signal("turn_changed", current_player)
+	_after_open(player_index)
 	return true
 
 
-# ── DUBLEE OPENING ──────────────────────────────────────
 func show_dublee_opening(player_index: int, dublee_ids: Array) -> bool:
-	# dublee_ids = Array of Arrays, each inner array has 2 card ids
-	if player_index != current_player:
-		_status("It's not your turn!", true)
-		return false
-
-	if phase != Phase.PLAY and phase != Phase.DRAW:
-		_status("Cannot open right now!", true)
+	if _forward("show_dublee_opening", [player_index, dublee_ids]): return true
+	if not _validate_open_turn(player_index):
 		return false
 
 	var player := players[player_index]
-
+	if player.has_opened:
+		_status("You have already shown your sets!", true)
+		return false
 	if dublee_ids.size() < 7:
-		_status("Need 7 Dublees to open with Dublee play!", true)
+		_status("Need 7 Dublees to see the Tiplu with Dublee play!", true)
 		return false
 
-	var validated_dublees : Array = []
+	var validated : Array = []
+	var used : Dictionary = {}
 	for pair_ids in dublee_ids:
 		var cards := _get_cards_from_hand(player_index, pair_ids)
-		var result := meld_validator.validate_dublee(cards)
-		if not result.is_valid:
+		if cards.size() != 2 or not meld_validator.validate_dublee(cards).is_valid:
 			_status("Invalid Dublee! Need 2 identical cards (same rank + suit).", true)
 			return false
-		validated_dublees.append(cards)
+		for c in cards:
+			if used.has(c.unique_id):
+				_status("A card can only be used in one Dublee!", true)
+				return false
+			used[c.unique_id] = true
+		validated.append(cards)
 
-	# Remove from hand
-	for pair in validated_dublees:
+	for pair in validated:
 		for card in pair:
 			player.remove_card(card)
 		player.dublees.append(pair)
@@ -376,133 +451,140 @@ func show_dublee_opening(player_index: int, dublee_ids: Array) -> bool:
 	player.has_opened     = true
 	players_who_opened.append(player_index)
 
-	# RULE: If player switches to dublee play, their tunnelas
-	# no longer count for points (they changed strategy)
+	# RULE: switching to Dublee play forfeits Tunnela bonuses
 	if not player.tunnelas.is_empty():
-		# Put tunnela cards back in hand for dublee counting
 		for tunnela_set in player.tunnelas:
 			for card in tunnela_set:
 				player.hand.append(card)
 		player.tunnelas.clear()
-		player.tunnelas_declared = false
-		_status("%s switched to Dublee play! Tunnela points forfeited." % player.player_name)
+		_status("%s switched to Dublee play — Tunnela bonus forfeited." % player.player_name)
 	else:
-		_status("%s opened with Dublee play! Cut the deck." % player.player_name)
-	cutter_index = player_index
-	deck_manager.initiate_cut()
-	_set_phase(Phase.CUT_WINDOW)
-	emit_signal("cut_initiated", player_index)
+		_status("%s showed 7 Dublees!" % player.player_name)
+
+	emit_signal("player_opened", player_index, player.dublees)
+	_after_open(player_index)
 	return true
 
 
+func _validate_open_turn(player_index: int) -> bool:
+	if player_index != current_player:
+		_status("It's not your turn!", true)
+		return false
+	if phase != Phase.DRAW and phase != Phase.PLAY:
+		_status("You can't show your sets right now.", true)
+		return false
+	return true
+
+
+# After showing:
+#  • Tiplu already cut → you simply see it now.
+#  • Opened before drawing → cut straight away, then play your turn.
+#  • Opened after drawing  → throw a card, then cut.
+func _after_open(player_index: int) -> void:
+	var player := players[player_index]
+	if deck_manager.has_tiplu_been_revealed():
+		reveal_tiplu_to_player(player_index)
+		emit_signal("turn_changed", current_player)
+		return
+	cutter_index = player_index
+	if phase == Phase.DRAW:
+		_status("%s showed! Cut the deck to reveal the Tiplu, then play your turn." % player.player_name)
+		_resume_draw_after_cut = true
+		_start_cut()
+	else:
+		_status("%s showed! Throw a card, then cut the deck to reveal the Tiplu." % player.player_name)
+		emit_signal("turn_changed", current_player)
+
+
 # ══════════════════════════════════════════════════════════
-#  CUT PHASE
+#  CUT — reveals the Tiplu
 # ══════════════════════════════════════════════════════════
 
 func player_cuts_top(player_index: int) -> bool:
+	if _forward("player_cuts_top", [player_index]): return true
 	if phase != Phase.CUT_WINDOW or player_index != cutter_index:
 		return false
-	var tiplu := deck_manager.choose_top_half()
-	if not tiplu:
-		return false
-	return true  # _on_tiplu_revealed handles the rest
+	return deck_manager.choose_top_half() != null
+
 
 func player_cuts_bottom(player_index: int) -> bool:
+	if _forward("player_cuts_bottom", [player_index]): return true
 	if phase != Phase.CUT_WINDOW or player_index != cutter_index:
 		return false
-	var tiplu := deck_manager.choose_bottom_half()
-	if not tiplu:
-		return false
-	return true
+	return deck_manager.choose_bottom_half() != null
 
-
-# ══════════════════════════════════════════════════════════
-#  TIPLU REVEALED — assign roles to all cards
-# ══════════════════════════════════════════════════════════
 
 func _on_tiplu_revealed(tiplu_card: CardData) -> void:
-	print("[GameState] Tiplu revealed: %s" % tiplu_card.card_to_string())
-
-	# Assign roles to every card in the game
+	if is_client():
+		return
 	var all_cards : Array[CardData] = []
 	for p in players:
 		all_cards.append_array(p.hand)
-		for s in p.open_sets:
-			all_cards.append_array(s)
-		for s in p.tunnelas:
-			all_cards.append_array(s)
-		for d in p.dublees:
-			all_cards.append_array(d)
-
+		for s in p.open_sets: all_cards.append_array(s)
+		for s in p.tunnelas:  all_cards.append_array(s)
+		for d in p.dublees:   all_cards.append_array(d)
 	deck_manager.assign_roles_to_cards(all_cards)
 
-	# Mark the cutter as having seen the Tiplu
 	var cutter : int = cutter_index
 	players[cutter].has_seen_tiplu = true
-	emit_signal("tiplu_revealed_to_player", cutter, tiplu_card)
-	_status("Tiplu revealed! %s now knows the trump card." % players[cutter].player_name)
-
 	cutter_index = -1
+	emit_signal("tiplu_revealed_to_player", cutter, tiplu_card)
+	_status("The Tiplu has been revealed to %s!" % players[cutter].player_name)
+	if _resume_draw_after_cut:
+		_resume_draw_after_cut = false
+		_set_phase(Phase.DRAW)
+		emit_signal("turn_changed", current_player)
+		_status("%s, now draw a card." % players[current_player].player_name)
+	else:
+		_advance_turn()
 
-	# After seeing tiplu:
-	# - If opened in DRAW phase (no discard yet) -> advance turn normally
-	# - If opened in PLAY phase (already discarded) -> advance turn
-	_advance_turn()
+
+func _on_waiting_for_cut(_top: int, _bottom: int) -> void:
+	pass
 
 
-func _on_waiting_for_cut(top_count: int, bottom_count: int) -> void:
-	_status("Cut the deck! Left pile: %d cards, Right pile: %d cards" % [top_count, bottom_count])
-
-
-# ── ANOTHER PLAYER OPENS — they get to see the Tiplu ────
 func reveal_tiplu_to_player(player_index: int) -> void:
-	# Called when another player shows their 3 sets
-	# They get to see the Tiplu (look at the bottom of the deck)
 	players[player_index].has_seen_tiplu = true
-
-	# Assign roles to their cards now
-	var all_cards : Array[CardData] = []
-	all_cards.append_array(players[player_index].hand)
-	deck_manager.assign_roles_to_cards(all_cards)
-
 	emit_signal("tiplu_revealed_to_player", player_index, deck_manager.tiplu)
 	_status("%s has seen the Tiplu!" % players[player_index].player_name)
 
 
+func _start_cut() -> void:
+	deck_manager.initiate_cut()
+	_set_phase(Phase.CUT_WINDOW)
+	emit_signal("cut_initiated", cutter_index)
+
+
 # ══════════════════════════════════════════════════════════
-#  DISCARD PHASE
+#  THROW (discard)
 # ══════════════════════════════════════════════════════════
 
 func discard_card(player_index: int, card_id: String) -> bool:
+	if _forward("discard_card", [player_index, card_id]): return true
 	if not _validate_turn(player_index, Phase.PLAY):
 		return false
 
 	var player := players[player_index]
 	var card   := player.find_card_by_id(card_id)
-
 	if not card:
 		_status("Card not found in hand!", true)
 		return false
 
-	# Cannot discard the card you just picked up from discard
-	var picked_up_id : String = player.get_meta("picked_up_id", "")
-	if picked_up_id == card_id:
-		_status("You cannot discard the card you just picked up!", true)
+	if player.get_meta("picked_up_id", "") == card_id:
+		_status("You can't throw the card you just picked up!", true)
 		return false
 
 	player.remove_card(card)
 	player.set_meta("picked_up_id", "")
 	deck_manager.discard_card(card)
-
+	discard_live = true
 	emit_signal("card_discarded", player_index, card)
-	_status("%s discarded %s." % [player.player_name, card.display_name()])
+	_status("%s threw %s." % [player.player_name, card.display_name()])
 
-	# RULE: If this player opened and needs to cut (shown after drawing)
+	# Showed this turn and no Tiplu yet → cut now
 	if cutter_index == player_index and not deck_manager.has_tiplu_been_revealed():
-		_status("%s is cutting the deck!" % player.player_name)
-		deck_manager.initiate_cut()
-		_set_phase(Phase.CUT_WINDOW)
-		emit_signal("cut_initiated", player_index)
+		_status("%s is cutting the deck to reveal the Tiplu..." % player.player_name)
+		_start_cut()
 		return true
 
 	_advance_turn()
@@ -510,199 +592,313 @@ func discard_card(player_index: int, card_id: String) -> bool:
 
 
 # ══════════════════════════════════════════════════════════
-#  FINISHING THE GAME
+#  FINISHING
 # ══════════════════════════════════════════════════════════
 
+# final_sets = Array of Arrays of card ids. Every card in hand except
+# ONE must be used; that last card is thrown automatically.
 func declare_finish_sequence(player_index: int, final_sets: Array) -> bool:
-	# final_sets = Array of Arrays of card_ids (4 sets of 3 cards)
+	if _forward("declare_finish_sequence", [player_index, final_sets]): return true
 	if not _validate_turn(player_index, Phase.PLAY):
 		return false
 
 	var player := players[player_index]
-
-	if not player.has_seen_tiplu:
-		_status("You must see the Tiplu before finishing!", true)
+	if player.is_dublee_play:
+		_status("You are playing Dublees — finish with your 8th Dublee.", true)
+		return false
+	if not player.has_opened or not player.has_seen_tiplu:
+		_status("You must show your sets and see the Tiplu before finishing!", true)
+		return false
+	if final_sets.is_empty():
+		_status("Group your remaining cards into sets to finish!", true)
 		return false
 
-	if final_sets.size() < 4:
-		_status("Need 4 more sets to finish!", true)
-		return false
-
-	# Validate each final set (dirty sequences/triplets allowed now)
 	var validated : Array = []
+	var used : Dictionary = {}
 	for set_ids in final_sets:
 		var cards  := _get_cards_from_hand(player_index, set_ids)
-		var result := meld_validator.validate(cards, true)  # true = tiplu seen
-		if not result.is_valid:
-			_status("Invalid set: %s" % str(set_ids), true)
+		if cards.size() != set_ids.size() or cards.size() < 3:
+			_status("Each set needs at least 3 cards!", true)
+			return false
+		for c in cards:
+			if used.has(c.unique_id):
+				_status("A card can only be used in one set!", true)
+				return false
+			used[c.unique_id] = true
+		if not meld_validator.validate(cards, true).is_valid:
+			_status("Invalid set: %s" % ", ".join(cards.map(func(c: CardData): return c.display_name())), true)
 			return false
 		validated.append(cards)
 
-	# Must use all cards (hand should be empty after 4 sets + 1 discard)
-	var total_cards_used : int = 0
-	for s in validated:
-		total_cards_used += s.size()
-
-	# After 4 sets, player discards 1 remaining card
-	if player.hand.size() - total_cards_used != 1:
-		_status("You must use exactly enough cards for 4 sets plus 1 discard!", true)
+	if player.hand.size() - used.size() != 1:
+		_status("Every card except the one you throw must be in a set!", true)
 		return false
 
-	# Remove cards and store final sets
 	for set_cards in validated:
 		for card in set_cards:
 			player.remove_card(card)
 		player.final_sets.append(set_cards)
 
+	var last : CardData = player.hand.pop_back()
+	deck_manager.discard_card(last)
+
 	player.has_finished = true
 	_finish_game(player_index)
 	return true
 
 
+# RULE: Dublee players finish when they have 8 Dublees in total.
 func declare_finish_dublee(player_index: int, final_dublee_ids: Array) -> bool:
+	if _forward("declare_finish_dublee", [player_index, final_dublee_ids]): return true
 	if not _validate_turn(player_index, Phase.PLAY):
 		return false
 
 	var player := players[player_index]
-
 	if not player.is_dublee_play:
-		_status("You are not playing Dublee mode!", true)
+		_status("You are not playing Dublees!", true)
 		return false
-
 	if not player.has_seen_tiplu:
 		_status("You must see the Tiplu before finishing!", true)
 		return false
 
-	# Validate the 8th dublee
-	var cards  := _get_cards_from_hand(player_index, final_dublee_ids)
-	var result := meld_validator.validate_dublee(cards)
-	if not result.is_valid:
-		_status("Not a valid Dublee!", true)
+	var cards := _get_cards_from_hand(player_index, final_dublee_ids)
+	if cards.size() != 2 or not meld_validator.validate_dublee(cards).is_valid:
+		_status("Not a valid Dublee! Need 2 identical cards (same rank + suit).", true)
+		return false
+	if player.dublees.size() + 1 < 8:
+		_status("You need 8 Dublees in total to finish.", true)
 		return false
 
-	# Remove from hand
 	for card in cards:
 		player.remove_card(card)
 	player.dublees.append(cards)
 	player.has_finished = true
-
 	_finish_game(player_index)
 	return true
 
 
-func _finish_game(winner_index: int) -> void:
+func _finish_game(p_winner: int) -> void:
+	winner_index = p_winner
 	_set_phase(Phase.GAME_OVER)
-	print("[GameState] Game over! Winner: %s" % players[winner_index].player_name)
-
-	# Calculate scores for all players
-	var scores := _calculate_all_scores(winner_index)
-
-	emit_signal("game_over", winner_index)
-	emit_signal("game_won", winner_index, scores)
-	emit_signal("scores_calculated", scores)
-	_status("%s wins!" % players[winner_index].player_name)
+	last_scores = _calculate_all_scores(p_winner)
+	emit_signal("game_over", p_winner)
+	emit_signal("game_won", p_winner, last_scores)
+	emit_signal("scores_calculated", last_scores)
+	_status("%s wins!" % players[p_winner].player_name)
 
 
 # ══════════════════════════════════════════════════════════
-#  SCORING CALCULATION
-#  Formula: each player pays winner T + w - (n * S)
-#  T = total of all card points
-#  w = 3 (seen Tiplu) or 10 (unseen) + 5 if winner had 8 dublees
-#  n = number of players
-#  S = individual player's card points
+#  SCORING — every number is itemised so nobody can argue
+#
+#  Maal: point cards a SEEN player holds anywhere (hand + sets).
+#  T    = total Maal of all players, n = number of players
+#  Maal balance = n × own Maal − T          (sums to 0)
+#  Game bonus   = each loser pays the winner 3 (seen) or 10 (unseen),
+#                 +5 each if the winner finished with Dublees
+#  Net          = Maal balance + game bonus (positive = receive)
 # ══════════════════════════════════════════════════════════
 
-func _calculate_all_scores(winner_index: int) -> Array:
-	var results      : Array      = []
-	var winner       : PlayerData = players[winner_index]
-	var dublee_bonus : int        = 5 if (winner.is_dublee_play and winner.dublees.size() == 8) else 0
+func _calculate_all_scores(p_winner: int) -> Array:
+	var n : int = num_players
+	var maal : Array = []   # [{items, total}] per player
+	var mode : String = GameConfig.game_mode
 
-	# Step 1: Calculate each player's card points
 	for p in players:
-		p.calculate_card_points()
-		p.card_points += _calculate_tunnela_points(p)
-		p.card_points += _calculate_marriage_points(p)
+		var m := _maal_breakdown(p)
+		if not p.has_seen_tiplu and mode != "normal":
+			# Murder / Kidnap: unseen players' Maal is disregarded
+			var lost : int = m["total"]
+			m = {"items": [["Never saw the Tiplu — Maal disregarded (%s)" % mode.capitalize(), 0]], "total": 0, "lost": lost}
+		maal.append(m)
 
-	# Step 2: Total of all card points
-	var total_points : int = 0
-	for p in players:
-		total_points += p.card_points
+	# Kidnap: unseen players' Maal is given to the winner
+	if mode == "kidnap":
+		for p in players:
+			var lost2 : int = maal[p.player_index].get("lost", 0)
+			if p.player_index != p_winner and lost2 > 0:
+				maal[p_winner]["items"].append(["Kidnapped from %s" % p.player_name, lost2])
+				maal[p_winner]["total"] += lost2
 
-	# Step 3: Calculate net payment for each non-winner player
+	var total_t : int = 0
+	for m2 in maal:
+		total_t += m2["total"]
+
+	# Each opponent pays the winner T + w − n×S (negative = winner pays them)
+	var dublee_win : bool = players[p_winner].is_dublee_play
+	var results : Array = []
 	var winner_net : int = 0
 	for p in players:
-		if p.player_index == winner_index:
-			continue
-		var w   : int = 3 if p.has_seen_tiplu else 10
-		w += dublee_bonus
-		var net : int = total_points + w - (num_players * p.card_points)
-		if game_mode == "murder" and not p.has_seen_tiplu:
-			net = 0
-		elif game_mode == "kidnap" and not p.has_seen_tiplu:
-			net += p.card_points
-		p.net_payment = net
-		winner_net   += net
-
-	# Winner's net = sum of all payments
-	players[winner_index].net_payment = winner_net
-
-	# Step 4: Build results array
-	for p in players:
+		var s_pts : int = maal[p.player_index]["total"]
+		var w : int = 0
+		var pays : int = 0
+		if p.player_index != p_winner:
+			w = GameConfig.BONUS_FROM_SEEN if p.has_seen_tiplu else GameConfig.BONUS_FROM_UNSEEN
+			if dublee_win:
+				w += GameConfig.BONUS_DUBLEE_WIN
+			pays = total_t + w - n * s_pts
+			winner_net += pays
 		results.append({
 			"player_index": p.player_index,
 			"player_name":  p.player_name,
-			"card_points":  p.card_points,
 			"has_seen":     p.has_seen_tiplu,
-			"net_payment":  p.net_payment,
-			"money":        p.net_payment * rate_per_point,
-			"is_winner":    p.player_index == winner_index
+			"is_winner":    p.player_index == p_winner,
+			"maal_items":   maal[p.player_index]["items"],
+			"maal":         s_pts,
+			"w":            w,
+			"pays_winner":  pays,
+			"net":          -pays,
+			"total_t":      total_t,
+			"n":            n,
+			"mode":         mode,
 		})
-		print("[GameState] %s: card_pts=%d, net=%d, money=%d" % [
-			p.player_name, p.card_points, p.net_payment, p.net_payment * rate_per_point
-		])
+	results[p_winner]["net"] = winner_net
 
+	for r in results:
+		r["money"] = r["net"] * GameConfig.rate_per_point
+		players[r["player_index"]].card_points = r["maal"]
+		players[r["player_index"]].net_payment = r["net"]
+		print("[GameState] %s: maal=%d pays_winner=%d net=%d" % [
+			r["player_name"], r["maal"], r["pays_winner"], r["net"]])
 	return results
 
 
-func _calculate_tunnela_points(player: PlayerData) -> int:
-	var pts : int = 0
-	# Tunnela points only count if:
-	# 1. Declared at start
-	# 2. Player has seen the Tiplu
-	if not player.has_seen_tiplu:
-		return 0
+# Itemised card points for one player, following the rule book:
+#  • Tunnelas (shown at the start) score from the Tunnela table — only if seen.
+#  • Marriages are scored first; their cards don't count again.
+#  • Remaining Maal cards score single / double / triple by kind.
+func _maal_breakdown(p: PlayerData) -> Dictionary:
+	var items : Array = []
 
-	for tunnela in player.tunnelas:
-		var cards : Array[CardData] = tunnela
-		if cards.is_empty():
+	# ── Tunnelas ──
+	var tun_kinds := {}
+	if p.has_seen_tiplu:
+		for t in p.tunnelas:
+			var kind : String = _tunnela_kind(t)
+			tun_kinds[kind] = tun_kinds.get(kind, 0) + 1
+		for kind in tun_kinds:
+			var qty : int = tun_kinds[kind]
+			var label : String = "Three Wild Jokers" if kind == "wild_joker" else GameConfig.CARD_NAMES[kind]
+			items.append(["Tunnela — %s × %d" % [label, qty], GameConfig.tiered(GameConfig.TUNNELA_POINTS[kind], qty)])
+
+	# Cards that can still score (tunnela cards already scored as a tunnela)
+	var used := {}
+	for t in p.tunnelas:
+		for c in t:
+			used[c.unique_id] = true
+
+	# ── Marriages ──
+	var table_m := 0
+	var hand_m  := 0
+	var in_hand : Array[CardData] = []   # Hand + finishing sets (not laid on the table)
+	in_hand.append_array(p.hand)
+	for s in p.final_sets:
+		in_hand.append_array(s)
+
+	# Table marriage: Jhiplu, Tiplu and Poplu together in one laid opening sequence
+	for s in p.open_sets:
+		var j_card := _first_role(s, CardData.Role.JHIPLU, used)
+		var t_card := _first_role(s, CardData.Role.TIPLU, used)
+		var p_card := _first_role(s, CardData.Role.POPLU, used)
+		if j_card and t_card and p_card:
+			table_m += 1
+			used[j_card.unique_id] = true
+			used[t_card.unique_id] = true
+			used[p_card.unique_id] = true
+
+	# Hand marriage: the Tiplu ends a laid sequence and you hold the next card
+	for s in p.open_sets:
+		var ends := _sequence_ends(s)
+		if ends.is_empty():
 			continue
-		var ref := cards[0] as CardData
-		match ref.role:
-			CardData.Role.NORMAL:        pts += 5
-			CardData.Role.ORDINARY_JOKER: pts += 10
-			CardData.Role.JHIPLU:        pts += 20
-			CardData.Role.POPLU:         pts += 20
-			CardData.Role.ALTER:         pts += 35
-			CardData.Role.WILD_JOKER:    pts += 35
-			CardData.Role.TIPLU:         pts += 5  # Normal tunnela (Tiplu itself)
+		for e in ends:
+			var t_end : CardData = e[0]
+			var inner : CardData = e[1]
+			if t_end.role != CardData.Role.TIPLU or used.has(t_end.unique_id) or used.has(inner.unique_id):
+				continue
+			var need : CardData.Role = CardData.Role.JHIPLU if inner.role == CardData.Role.POPLU else CardData.Role.POPLU
+			if inner.role != CardData.Role.POPLU and inner.role != CardData.Role.JHIPLU:
+				continue
+			var held := _first_role(in_hand, need, used)
+			if held:
+				hand_m += 1
+				used[t_end.unique_id] = true
+				used[inner.unique_id] = true
+				used[held.unique_id] = true
+				break
 
-	return pts
+	if table_m > 0:
+		items.append(["Marriage on the table × %d" % table_m, GameConfig.tiered(GameConfig.MARRIAGE_TABLE, table_m)])
+	if hand_m > 0:
+		items.append(["Marriage in hand × %d" % hand_m, GameConfig.tiered(GameConfig.MARRIAGE_HAND, hand_m)])
+
+	# ── Remaining Maal cards ──
+	var all_cards : Array[CardData] = []
+	all_cards.append_array(in_hand)
+	for s in p.open_sets: all_cards.append_array(s)
+	for d in p.dublees:   all_cards.append_array(d)
+	var count := {}
+	for c in all_cards:
+		if used.has(c.unique_id):
+			continue
+		var key := _role_key(c.role)
+		if key != "":
+			count[key] = count.get(key, 0) + 1
+	for key in ["wild_joker", "tiplu", "jhiplu", "poplu", "alter", "ordinary_joker"]:
+		var qty2 : int = count.get(key, 0)
+		if qty2 > 0:
+			items.append(["%s × %d" % [GameConfig.CARD_NAMES[key], qty2], GameConfig.tiered(GameConfig.CARD_POINTS[key], qty2)])
+
+	var total : int = 0
+	for it in items:
+		total += it[1]
+	if items.is_empty():
+		items.append(["No Maal cards", 0])
+	if not p.has_seen_tiplu and not p.tunnelas.is_empty():
+		items.append(["Tunnela doesn't score — never saw the Tiplu", 0])
+	return {"items": items, "total": total}
 
 
-func _calculate_marriage_points(player: PlayerData) -> int:
-	var pts : int = 0
-	if not player.has_seen_tiplu:
-		return 0
+func _role_key(role: CardData.Role) -> String:
+	match role:
+		CardData.Role.WILD_JOKER:     return "wild_joker"
+		CardData.Role.TIPLU:          return "tiplu"
+		CardData.Role.JHIPLU:         return "jhiplu"
+		CardData.Role.POPLU:          return "poplu"
+		CardData.Role.ALTER:          return "alter"
+		CardData.Role.ORDINARY_JOKER: return "ordinary_joker"
+	return ""
 
-	# Check ground marriage in open sets
-	if meld_validator.check_ground_marriage(player.open_sets):
-		pts += 15
 
-	# Check hand marriage
-	if meld_validator.check_hand_marriage(player.open_sets, player.hand):
-		pts += 10
+func _tunnela_kind(t: Array) -> String:
+	var ref : CardData = t[0]
+	var key := _role_key(ref.role)
+	if key == "" or key == "tiplu":
+		return "normal"
+	return key
 
-	return pts
+
+func _first_role(cards: Array, role: CardData.Role, used: Dictionary) -> CardData:
+	for c in cards:
+		if c.role == role and not used.has(c.unique_id):
+			return c
+	return null
+
+
+# Both ends of a laid pure sequence as [end_card, card_next_to_it]
+func _sequence_ends(s: Array) -> Array:
+	if s.size() < 3:
+		return []
+	var cards : Array = s.duplicate()
+	var has_king := cards.any(func(c: CardData): return c.rank == CardData.Rank.KING)
+	var val := func(c: CardData) -> int:
+		return 14 if (c.rank == CardData.Rank.ACE and has_king) else c.rank_value
+	cards.sort_custom(func(a, b): return val.call(a) < val.call(b))
+	return [[cards[0], cards[1]], [cards[-1], cards[-2]]]
+
+
+# Live Maal of a player (shown in the Points window during play)
+func maal_preview(player_index: int) -> Dictionary:
+	return _maal_breakdown(players[player_index])
 
 
 # ══════════════════════════════════════════════════════════
@@ -722,16 +918,34 @@ func _set_phase(new_phase: Phase) -> void:
 	emit_signal("phase_changed", new_phase)
 
 
+# Online: a player disconnected — a CPU plays their seat from now on.
+func convert_seat_to_cpu(seat: int) -> void:
+	human_seats.erase(seat)
+	if seat < players.size():
+		var old_name : String = players[seat].player_name
+		players[seat].is_human = false
+		players[seat].player_name += " (CPU)"
+		players[seat].tunnelas_declared = true
+		emit_signal("seat_became_cpu", seat)
+		_status("%s left — a CPU takes over." % old_name)
+		_check_all_ready()
+
+
 # ══════════════════════════════════════════════════════════
 #  VALIDATION HELPERS
 # ══════════════════════════════════════════════════════════
 
-func _validate_turn(player_index: int, expected_phase: Phase) -> bool:
+func _validate_turn(player_index: int, expected_phase: Phase, phase_msg: String = "") -> bool:
 	if player_index != current_player:
 		_status("It's not your turn!", true)
 		return false
 	if phase != expected_phase:
-		_status("Wrong game phase for this action!", true)
+		if phase_msg != "":
+			_status(phase_msg, true)
+		elif expected_phase == Phase.DRAW:
+			_status("You have already drawn — throw a card.", true)
+		else:
+			_status("Draw a card first!", true)
 		return false
 	return true
 
@@ -740,8 +954,8 @@ func _get_cards_from_hand(player_index: int, card_ids: Array) -> Array[CardData]
 	var result : Array[CardData] = []
 	var player := players[player_index]
 	for uid in card_ids:
-		var card := player.find_card_by_id(uid)
-		if card:
+		var card := player.find_card_by_id(str(uid))
+		if card and not result.has(card):
 			result.append(card)
 	return result
 
@@ -749,9 +963,127 @@ func _get_cards_from_hand(player_index: int, card_ids: Array) -> Array[CardData]
 func _status(message: String, is_error: bool = false) -> void:
 	emit_signal("status_message", message, is_error)
 	if is_error:
-		push_warning("[GameState] " + message)
+		print("[GameState] (error) " + message)
 	else:
 		print("[GameState] " + message)
+
+
+# ══════════════════════════════════════════════════════════
+#  ONLINE SNAPSHOTS
+#  The host sends each player only what they may see:
+#  their own hand, everyone's shown sets, card counts,
+#  and the Tiplu only if they have seen it.
+# ══════════════════════════════════════════════════════════
+
+func build_snapshot(for_seat: int) -> Dictionary:
+	var game_over : bool = phase == Phase.GAME_OVER
+	var seen : bool = for_seat < players.size() and players[for_seat].has_seen_tiplu
+	var hide : bool = not seen and not game_over
+	var ps : Array = []
+	for p in players:
+		var show_hand : bool = p.player_index == for_seat or game_over
+		ps.append({
+			"name":       p.player_name,
+			"is_human":   p.is_human,
+			"opened":     p.has_opened,
+			"seen":       p.has_seen_tiplu,
+			"dublee":     p.is_dublee_play,
+			"finished":   p.has_finished,
+			"ready":      p.tunnelas_declared,
+			"hand_count": p.hand.size(),
+			"hand":       _cards_to_dicts(p.hand, hide) if show_hand else [],
+			"open_sets":  _sets_to_dicts(p.open_sets, hide),
+			"tunnelas":   _sets_to_dicts(p.tunnelas, hide),
+			"dublees":    _sets_to_dicts(p.dublees, hide),
+			"final_sets": _sets_to_dicts(p.final_sets, hide),
+			"picked":     p.get_meta("picked_up_id", "") if p.player_index == for_seat else "",
+		})
+	var top := deck_manager.top_discard()
+	return {
+		"phase":   phase,
+		"current": current_player,
+		"cutter":  cutter_index,
+		"turn":    turn_number,
+		"num":     num_players,
+		"deck":    deck_manager.deck_count(),
+		"top":     top.to_dict(hide) if top else null,
+		"tiplu":   deck_manager.tiplu.to_dict() if (deck_manager.tiplu and (seen or game_over)) else null,
+		"humans":  human_seats,
+		"live":    discard_live,
+		"dealer":  dealer_index,
+		"players": ps,
+		"scores":  last_scores,
+		"winner":  winner_index,
+	}
+
+
+func apply_snapshot(snap: Dictionary) -> void:
+	phase          = snap["phase"] as Phase
+	current_player = snap["current"]
+	cutter_index   = snap["cutter"]
+	turn_number    = snap["turn"]
+	num_players    = snap["num"]
+	human_seats    = snap["humans"]
+	last_scores    = snap["scores"]
+	winner_index   = snap["winner"]
+	discard_live   = snap["live"]
+	dealer_index   = snap["dealer"]
+
+	players.clear()
+	var hidden_idx := 0
+	for i in snap["players"].size():
+		var d : Dictionary = snap["players"][i]
+		var p := PlayerData.new()
+		p.player_index      = i
+		p.player_name       = d["name"]
+		p.is_human          = d["is_human"]
+		p.has_opened        = d["opened"]
+		p.has_seen_tiplu    = d["seen"]
+		p.is_dublee_play    = d["dublee"]
+		p.has_finished      = d["finished"]
+		p.tunnelas_declared = d["ready"]
+		var hand : Array[CardData] = _dicts_to_cards(d["hand"])
+		while hand.size() < int(d["hand_count"]):
+			hand.append(CardData.hidden(hidden_idx))
+			hidden_idx += 1
+		p.hand       = hand
+		p.open_sets  = _dicts_to_sets(d["open_sets"])
+		p.tunnelas   = _dicts_to_sets(d["tunnelas"])
+		p.dublees    = _dicts_to_sets(d["dublees"])
+		p.final_sets = _dicts_to_sets(d["final_sets"])
+		p.set_meta("picked_up_id", d["picked"])
+		players.append(p)
+
+	var pile : Array[CardData] = []
+	for i in int(snap["deck"]):
+		pile.append(CardData.hidden(100000 + i))
+	deck_manager.draw_pile = pile
+	var disc : Array[CardData] = []
+	if snap["top"] != null:
+		disc.append(CardData.from_dict(snap["top"]))
+	deck_manager.discard_pile = disc
+	deck_manager.tiplu = CardData.from_dict(snap["tiplu"]) if snap["tiplu"] != null else null
+
+	emit_signal("state_synced")
+
+
+func _cards_to_dicts(cards: Array, hide: bool) -> Array:
+	return cards.map(func(c: CardData): return c.to_dict(hide))
+
+func _sets_to_dicts(sets: Array, hide: bool) -> Array:
+	return sets.map(func(s: Array): return _cards_to_dicts(s, hide))
+
+func _dicts_to_cards(dicts: Array) -> Array[CardData]:
+	var out : Array[CardData] = []
+	for d in dicts:
+		out.append(CardData.from_dict(d))
+	return out
+
+func _dicts_to_sets(sets: Array) -> Array:
+	var out : Array = []
+	for s in sets:
+		out.append(_dicts_to_cards(s))
+	return out
 
 
 # ══════════════════════════════════════════════════════════
@@ -779,7 +1111,7 @@ func phase_label() -> String:
 		Phase.SETUP:          return "Setup"
 		Phase.TUNNELA_WINDOW: return "Declare Tunnelas"
 		Phase.DRAW:           return "Draw"
-		Phase.PLAY:           return "Play"
+		Phase.PLAY:           return "Show / Throw"
 		Phase.CUT_WINDOW:     return "Cut the Deck"
 		Phase.GAME_OVER:      return "Game Over"
 		_:                    return ""

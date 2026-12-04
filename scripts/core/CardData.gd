@@ -4,7 +4,7 @@ class_name CardData
 # ═══════════════════════════════════════════════════════
 #  CardData.gd
 #  What it does: Represents ONE playing card in the game.
-#  Every card in the 162-card deck is a CardData object.
+#  Every card in the 159-card deck is a CardData object.
 #
 #  LEARNING: We extend "Resource" not "Node" because this
 #  is pure DATA with no visual. Think of it like a struct
@@ -52,7 +52,7 @@ enum Role {
 	POPLU,          # One above Tiplu, same suit (2 pts)
 	ALTER,          # Same rank as Tiplu, same color, diff suit (5 pts)
 	ORDINARY_JOKER, # Same rank as Tiplu, different color (0 pts, but wildcard)
-	WILD_JOKER      # The printed Joker card (5 pts, always wildcard)
+	WILD_JOKER      # The printed Joker card (always wild, 5 pts)
 }
 
 
@@ -78,8 +78,9 @@ var is_black : bool:
 var rank_value : int:
 	get: return rank as int
 
+# After seeing the Tiplu, every Maal card (incl. the Tiplu itself) is wild
 var is_wildcard : bool:
-	get: return role != Role.NORMAL and role != Role.TIPLU
+	get: return role != Role.NORMAL
 
 
 # ── STATIC LOOKUP TABLES ────────────────────────────────
@@ -117,7 +118,7 @@ func suit_symbol() -> String:
 
 func display_name() -> String:
 	if is_wild_joker:
-		return "Wild Joker"
+		return "Joker"
 	return "%s%s" % [rank_label(), suit_symbol()]
 
 func role_label() -> String:
@@ -155,14 +156,25 @@ func identical_to(other: CardData) -> bool:
 
 
 # ── SERIALIZATION ───────────────────────────────────────
-func to_dict() -> Dictionary:
+# hide_role = true sends the card without its Tiplu role (for players
+# who have not seen the Tiplu yet — so the network can't leak it)
+func to_dict(hide_role: bool = false) -> Dictionary:
+	var r : int = role
+	if hide_role and role != Role.WILD_JOKER:
+		r = Role.NORMAL
 	return {
 		"suit":       suit,
 		"rank":       rank,
 		"deck_index": deck_index,
 		"unique_id":  unique_id,
-		"role":       role
+		"role":       r
 	}
+
+# A face-down placeholder (used on clients for other players' hands)
+static func hidden(idx: int) -> CardData:
+	var c := CardData.new()
+	c.unique_id = "hidden_%d" % idx
+	return c
 
 static func from_dict(d: Dictionary) -> CardData:
 	var c          := CardData.new()

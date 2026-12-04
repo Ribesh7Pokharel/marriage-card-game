@@ -15,17 +15,20 @@ var _meld_validator : Node  = null
 var _think_timer    : Timer = null
 var _known_tiplu    : CardData = null
 var _seen_discards  : Array[CardData] = []
+var _last_discard_face : String = ""  # Never take back what we just threw
 
 
 func _ready() -> void:
 	_game_state     = get_node("/root/GameState")
 	_meld_validator = get_node("/root/MeldValidator")
+	difficulty      = GameConfig.cpu_difficulty as Difficulty
 
 	_think_timer          = Timer.new()
 	_think_timer.one_shot = true
 	_think_timer.timeout.connect(_execute_action)
 	add_child(_think_timer)
 
+	_game_state.game_started.connect(_on_game_started)
 	_game_state.turn_changed.connect(_on_turn_changed)
 	_game_state.phase_changed.connect(_on_phase_changed)
 	_game_state.card_discarded.connect(_on_card_discarded)
@@ -34,6 +37,14 @@ func _ready() -> void:
 
 
 # ── TURN DETECTION ───────────────────────────────────────
+func _on_game_started() -> void:
+	if player_index >= _game_state.players.size():
+		return
+	_known_tiplu = null
+	_seen_discards.clear()
+	_check_tunnelas()
+
+
 func _on_turn_changed(current: int) -> void:
 	if current != player_index:
 		return
@@ -62,6 +73,13 @@ func _on_card_discarded(_p: int, card: CardData) -> void:
 		_seen_discards.append(card)
 
 
+# Called when a CPU takes over a seat mid-game (a friend disconnected)
+func take_over() -> void:
+	if player_index < _game_state.players.size() and _game_state.players[player_index].has_seen_tiplu:
+		_known_tiplu = _game_state.get_tiplu()
+	_schedule_action(0.8)
+
+
 func _schedule_action(delay: float) -> void:
 	if _think_timer.is_stopped():
 		_think_timer.start(delay)
@@ -69,6 +87,20 @@ func _schedule_action(delay: float) -> void:
 
 # ── MAIN ACTION ──────────────────────────────────────────
 func _execute_action() -> void:
+	if player_index >= _game_state.players.size():
+		return
+	_game_state.acting_seat = player_index
+	_act()
+	_game_state.acting_seat = -1
+
+	# Watchdog: if it's still our turn, keep acting so the game never stalls
+	if _game_state.current_player == player_index and _game_state.phase in [
+		GameState.Phase.DRAW, GameState.Phase.PLAY, GameState.Phase.CUT_WINDOW
+	]:
+		_schedule_action(0.6)
+
+
+func _act() -> void:
 	if _game_state.current_player != player_index:
 		# Check if we need to cut
 		if _game_state.phase == GameState.Phase.CUT_WINDOW and _game_state.cutter_index == player_index:
@@ -83,27 +115,18 @@ func _execute_action() -> void:
 		GameState.Phase.CUT_WINDOW:
 			if _game_state.cutter_index == player_index:
 				_do_cut()
-		GameState.Phase.TUNNELA_WINDOW:
-			_check_tunnelas()
-			_schedule_action(0.5)
 
 
 # ── DRAW PHASE ───────────────────────────────────────────
 func _do_draw_phase() -> void:
-	# First try to open without drawing (DRAW phase open)
+	# RULE: you may open before drawing — then you cut and play your turn
 	if not _game_state.players[player_index].has_opened:
-		var opened : bool = _try_open()
-		if opened:
-			return  # Cut will trigger via cut_initiated signal
+		if _try_open():
+			return  # Cut follows; the watchdog / turn_changed continues the turn
 
-	# Decide draw vs pickup
-	if _should_pick_discard():
-		_game_state.pick_up_discard(player_index)
-	else:
+	# Decide draw vs pickup (fall back to deck if pickup is refused)
+	if not (_should_pick_discard() and _game_state.pick_up_discard(player_index)):
 		_game_state.draw_from_deck(player_index)
-
-	# Schedule play phase action
-	_schedule_action(0.6)
 
 
 # ── PLAY PHASE ───────────────────────────────────────────
@@ -114,9 +137,7 @@ func _do_play_phase() -> void:
 	if not my_player.has_opened:
 		var opened : bool = _try_open()
 		if opened:
-			# Must discard before cutting
-			_schedule_action(0.5)
-			return
+			return  # Watchdog schedules the discard
 
 	# Try to finish
 	if my_player.has_opened and my_player.has_seen_tiplu:
@@ -143,6 +164,8 @@ func _do_cut() -> void:
 
 # ── TUNNELA ──────────────────────────────────────────────
 func _check_tunnelas() -> void:
+	if _game_state.phase != GameState.Phase.TUNNELA_WINDOW:
+		return
 	var hand        : Array[CardData] = _game_state.players[player_index].hand
 	var face_groups : Dictionary      = _group_by_face(hand)
 
@@ -155,7 +178,6 @@ func _check_tunnelas() -> void:
 				(group[2] as CardData).unique_id
 			]
 			_game_state.declare_tunnela(player_index, ids)
-			return
 
 
 # ── OPEN SETS ─────────────────────────────────────────────
@@ -179,20 +201,14 @@ func _try_open() -> bool:
 		# All sets covered by tunnelas — open with empty sets array
 		return _game_state.show_opening_sets(player_index, [])
 
-	var all_sets : Array = _meld_validator.find_opening_sets(hand)
-	if all_sets.is_empty():
+	var found : Array = _meld_validator.find_sets(hand, sets_needed, false, true)
+	if found.is_empty():
 		return false
 
-	# Find a combination with enough sets
-	for combo in all_sets:
-		if combo.size() >= sets_needed:
-			var best : Array = combo.slice(0, sets_needed)
-			var ids  : Array = best.map(
-				func(s: Array): return s.map(func(c: CardData): return c.unique_id)
-			)
-			return _game_state.show_opening_sets(player_index, ids)
-
-	return false
+	var ids : Array = found.map(
+		func(s: Array): return s.map(func(c: CardData): return c.unique_id)
+	)
+	return _game_state.show_opening_sets(player_index, ids)
 
 
 # ── FINISH ────────────────────────────────────────────────
@@ -202,8 +218,11 @@ func _try_finish() -> bool:
 	if player.is_dublee_play:
 		return _try_finish_dublee()
 
-	var hand   : Array[CardData] = player.hand.duplicate()
-	var result : Array           = _find_four_sets(hand)
+	var hand : Array[CardData] = player.hand.duplicate()
+	if hand.size() % 3 != 1:
+		return false
+	var needed : int   = (hand.size() - 1) / 3
+	var result : Array = _meld_validator.find_sets(hand, needed, true, false)
 	if result.is_empty():
 		return false
 
@@ -239,15 +258,43 @@ func _do_discard() -> void:
 	if hand.is_empty():
 		return
 
-	var card : CardData = _choose_discard(hand)
+	# Never try to throw the card we just picked up from the discard pile
+	var picked_id : String = _game_state.players[player_index].get_meta("picked_up_id", "")
+	# Keep cards that already form complete sets
+	var protected : Dictionary = {}
+	if difficulty != Difficulty.EASY:
+		var seen : bool = _known_tiplu != null
+		for n in range(4, 0, -1):
+			var sets : Array = _meld_validator.find_sets(hand, n, seen, false)
+			if not sets.is_empty():
+				for set_cards in sets:
+					for c in set_cards:
+						protected[c.unique_id] = true
+				break
+
+	var options : Array[CardData] = []
+	for c in hand:
+		if c.unique_id != picked_id and not protected.has(c.unique_id):
+			options.append(c)
+	if options.is_empty():
+		for c in hand:
+			if c.unique_id != picked_id:
+				options.append(c)
+	if options.is_empty():
+		options = hand.duplicate()
+
+	var card : CardData = _choose_discard(options)
 	if card:
 		print("[CPU%d] Discarding %s" % [player_index, card.display_name()])
+		_last_discard_face = "%d_%d" % [card.rank, card.suit]
 		_game_state.discard_card(player_index, card.unique_id)
 
 
 func _should_pick_discard() -> bool:
 	var top : CardData = _game_state.top_discard()
-	if not top:
+	if not top or not _game_state.discard_live:
+		return false
+	if "%d_%d" % [top.rank, top.suit] == _last_discard_face:
 		return false
 	if difficulty == Difficulty.EASY:
 		return randf() < 0.2
@@ -260,17 +307,24 @@ func _card_is_useful(card: CardData) -> bool:
 	if card.is_wild_joker:
 		return true
 
-	if _known_tiplu and card.role in [CardData.Role.TIPLU, CardData.Role.ALTER]:
+	if _known_tiplu and card.is_wildcard:
+		return true
+	if _known_tiplu and card.role == CardData.Role.TIPLU:
 		return true
 
-	for h in hand:
-		if h.suit == card.suit and not h.is_wild_joker:
-			if abs(h.rank_value - card.rank_value) <= 2:
-				return true
-		if h.same_face_as(card) and h.deck_index != card.deck_index:
-			return true
+	# Only take it if it actually increases the number of complete sets
+	# we can make (looser logic made CPUs swap the same discards forever)
+	var seen : bool = _known_tiplu != null
+	var with_card : Array[CardData] = hand.duplicate()
+	with_card.append(card)
+	return _max_sets(with_card, seen) > _max_sets(hand, seen)
 
-	return false
+
+func _max_sets(cards: Array[CardData], seen: bool) -> int:
+	for n in range(7, 0, -1):
+		if cards.size() >= n * 3 and not _meld_validator.find_sets(cards, n, seen, false).is_empty():
+			return n
+	return 0
 
 
 func _choose_discard(hand: Array[CardData]) -> CardData:
@@ -291,10 +345,12 @@ func _choose_discard(hand: Array[CardData]) -> CardData:
 
 func _card_score(card: CardData, hand: Array[CardData]) -> float:
 	if card.is_wild_joker:         return 100.0
-	if card.role == CardData.Role.TIPLU:  return 90.0
-	if card.role == CardData.Role.ALTER:  return 85.0
-	if card.role == CardData.Role.JHIPLU: return 70.0
-	if card.role == CardData.Role.POPLU:  return 70.0
+	if _known_tiplu:  # Only "know" roles after seeing the Tiplu
+		if card.role == CardData.Role.TIPLU:  return 90.0
+		if card.role == CardData.Role.ALTER:  return 85.0
+		if card.role == CardData.Role.JHIPLU: return 70.0
+		if card.role == CardData.Role.POPLU:  return 70.0
+		if card.role == CardData.Role.ORDINARY_JOKER: return 60.0
 
 	var score : float = 0.0
 	for other in hand:
@@ -308,37 +364,6 @@ func _card_score(card: CardData, hand: Array[CardData]) -> float:
 
 	score += (1.0 - abs(float(card.rank_value - 7) / 7.0)) * 5.0
 	return score
-
-
-func _find_four_sets(hand: Array[CardData]) -> Array:
-	var remaining  : Array[CardData] = hand.duplicate()
-	var found_sets : Array           = []
-
-	for _i in 4:
-		if remaining.size() < 3:
-			break
-		var found : Array[CardData] = _find_one_set(remaining)
-		if found.is_empty():
-			break
-		found_sets.append(found)
-		for card in found:
-			remaining.erase(card)
-
-	if found_sets.size() == 4 and remaining.size() >= 1:
-		return found_sets
-	return []
-
-
-func _find_one_set(hand: Array[CardData]) -> Array[CardData]:
-	var n : int = hand.size()
-	for i in n:
-		for j in range(i + 1, n):
-			for k in range(j + 1, n):
-				var combo : Array[CardData] = [hand[i], hand[j], hand[k]]
-				var result : MeldValidator.ValidationResult = _meld_validator.validate(combo, true)
-				if result.is_valid:
-					return combo
-	return []
 
 
 func _find_seven_dublees(hand: Array[CardData]) -> Array:

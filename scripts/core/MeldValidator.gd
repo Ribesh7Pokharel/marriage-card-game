@@ -224,52 +224,44 @@ func _check_pure_sequence(cards: Array[CardData]) -> ValidationResult:
 	if not cards.all(func(c: CardData): return c.suit == suit):
 		return ValidationResult.invalid()
 
-	# Sort by rank value
-	var sorted := cards.duplicate()
-	sorted.sort_custom(func(a: CardData, b: CardData): return a.rank_value < b.rank_value)
+	var ranks : Array = cards.map(func(c: CardData): return c.rank_value)
 
-	# Check for duplicate ranks (can't have two of same rank in sequence)
-	for i in range(1, sorted.size()):
-		if sorted[i].rank_value == sorted[i-1].rank_value:
-			return ValidationResult.invalid()
+	# Ace can be low (A-2-3) or high (Q-K-A), but never wrap (K-A-2)
+	var ok := _is_consecutive(ranks)
+	if not ok and ranks.has(1):
+		ok = _is_consecutive(ranks.map(func(r: int): return 14 if r == 1 else r))
 
-	# Check consecutive — each step must be exactly 1
-	var is_consecutive := true
-	for i in range(1, sorted.size()):
-		if sorted[i].rank_value - sorted[i-1].rank_value != 1:
-			is_consecutive = false
-			break
+	if not ok:
+		return ValidationResult.invalid()
 
-	if is_consecutive:
-		# Check for marriage (Jhiplu-Tiplu-Poplu)
-		var result := ValidationResult.valid("pure_sequence")
-		if _is_ground_marriage(cards):
-			result.is_marriage    = true
-			result.marriage_type  = "ground"
-		return result
+	var result := ValidationResult.valid("pure_sequence")
+	if _is_ground_marriage(cards):
+		result.is_marriage    = true
+		result.marriage_type  = "ground"
+	return result
 
-	# Special case: Q-K-A (Ace at high end)
-	# sorted would be [A=1, Q=12, K=13]
-	# Check if first card is Ace and rest are consecutive ending at K
-	if sorted[0].rank == CardData.Rank.ACE and sorted[1].rank == CardData.Rank.QUEEN:
-		# Check Q, K, A sequence: [Q=12, K=13, A=1 treated as 14]
-		var high_sorted := sorted.slice(1)  # [Q, K]
-		high_sorted.append(sorted[0])       # [Q, K, A]
-		var all_consec := true
-		for i in range(1, high_sorted.size()):
-			var prev_val : int = high_sorted[i-1].rank_value
-			var curr_val : int = high_sorted[i].rank_value if i < 2 else 14  # Ace = 14 at high end
-			if i == 2:
-				if prev_val != 13:
-					all_consec = false
-					break
-			elif curr_val - prev_val != 1:
-				all_consec = false
-				break
-		if all_consec:
-			return ValidationResult.valid("pure_sequence")
 
-	return ValidationResult.invalid()
+func _is_consecutive(ranks: Array) -> bool:
+	var s := ranks.duplicate()
+	s.sort()
+	for i in range(1, s.size()):
+		if s[i] - s[i - 1] != 1:
+			return false
+	return true
+
+
+# Number of wildcards needed to fill the gaps between these ranks.
+# Returns -1 if there is a duplicate rank (impossible sequence).
+func _gaps_needed(ranks: Array) -> int:
+	var s := ranks.duplicate()
+	s.sort()
+	var gaps := 0
+	for i in range(1, s.size()):
+		var diff : int = s[i] - s[i - 1]
+		if diff == 0:
+			return -1
+		gaps += diff - 1
+	return gaps
 
 
 # ── TUNNELA ──────────────────────────────────────────────
@@ -386,21 +378,15 @@ func _check_dirty_sequence(cards: Array[CardData]) -> ValidationResult:
 	if not non_wilds.all(func(c: CardData): return c.suit == suit):
 		return ValidationResult.invalid()
 
-	# Sort non-wildcards by rank
-	var sorted_nw := non_wilds.duplicate()
-	sorted_nw.sort_custom(func(a: CardData, b: CardData): return a.rank_value < b.rank_value)
+	var ranks : Array = non_wilds.map(func(c: CardData): return c.rank_value)
+	var gaps_needed : int = _gaps_needed(ranks)
+	if ranks.has(1):
+		var high := _gaps_needed(ranks.map(func(r: int): return 14 if r == 1 else r))
+		if high >= 0 and (gaps_needed < 0 or high < gaps_needed):
+			gaps_needed = high
+	if gaps_needed < 0:
+		return ValidationResult.invalid()  # Duplicate rank
 
-	# Count gaps between non-wildcards
-	# Each gap requires one wildcard to fill
-	var gaps_needed : int = 0
-	for i in range(1, sorted_nw.size()):
-		var diff : int = (sorted_nw[i] as CardData).rank_value - (sorted_nw[i-1] as CardData).rank_value
-		if diff == 0:
-			return ValidationResult.invalid()  # Duplicate rank
-		gaps_needed += diff - 1
-
-	# Wildcards can also extend the sequence at either end
-	# Total wildcards available
 	var wildcards_available : int = wildcards.size()
 
 	if gaps_needed <= wildcards_available:
@@ -453,48 +439,145 @@ func _check_dirty_triplet(cards: Array[CardData]) -> ValidationResult:
 #  HELPER UTILITIES
 # ══════════════════════════════════════════════════════════
 
-# Check if a full hand of 21 cards can be split into
-# valid sets for opening (3 sets of 3+ cards each)
-# Returns all valid 3-set combinations found
-func find_opening_sets(hand: Array[CardData]) -> Array:
-	# This is a simplified check — finds obvious sets
-	# A full solver would be too slow for real-time play
-	var valid_combinations : Array = []
-	_find_sets_recursive(hand, [], valid_combinations, 0)
-	return valid_combinations
+# Find `count` disjoint 3-card sets in `cards`.
+# opening = true  -> only Pure Sequences / Tunnelas (for showing to see Tiplu)
+# opening = false -> any valid set (dirty allowed if tiplu_seen)
+# Returns an Array of Array[CardData], or [] if not found.
+var _budget : int = 0
 
-func _find_sets_recursive(
-	remaining : Array[CardData],
-	current_sets : Array,
-	results : Array,
-	depth : int
-) -> void:
-	# Found 3 sets — check if remaining cards are valid
-	if current_sets.size() == 3:
-		results.append(current_sets.duplicate())
-		return
+func find_sets(cards: Array[CardData], count: int, tiplu_seen: bool, opening: bool) -> Array:
+	if count <= 0:
+		return []
+	var cands := _candidate_triples(cards, tiplu_seen, opening)
+	var chosen : Array = []
+	_budget = 20000
+	if _pick_disjoint(cands, 0, count, {}, chosen):
+		return chosen
+	return []
 
-	# Try all combinations of 3+ cards from remaining
+func _validate_kind(cards: Array[CardData], tiplu_seen: bool, opening: bool) -> bool:
+	if opening:
+		return validate_for_opening(cards).is_valid
+	return validate(cards, tiplu_seen).is_valid
+
+func _is_wild_for(card: CardData, tiplu_seen: bool) -> bool:
+	if card.is_wild_joker:
+		return true
+	return tiplu_seen and card.is_wildcard
+
+func _candidate_triples(cards: Array[CardData], tiplu_seen: bool, opening: bool) -> Array:
+	var out : Array = []
+	var n := cards.size()
+	var use_wilds := tiplu_seen and not opening
+	for i in n:
+		for j in range(i + 1, n):
+			for k in range(j + 1, n):
+				var combo : Array[CardData] = [cards[i], cards[j], cards[k]]
+				# Cheap pre-filter: natural cards must share a suit or a rank
+				var naturals : Array[CardData] = []
+				for c in combo:
+					if not (use_wilds and _is_wild_for(c, true)):
+						naturals.append(c)
+				if naturals.size() >= 2:
+					var same_suit := true
+					var same_rank := true
+					for c in naturals:
+						if c.suit != naturals[0].suit: same_suit = false
+						if c.rank != naturals[0].rank: same_rank = false
+					if not same_suit and not same_rank:
+						continue
+				if _validate_kind(combo, tiplu_seen, opening):
+					out.append(combo)
+	return out
+
+func _pick_disjoint(cands: Array, start: int, count: int, used: Dictionary, chosen: Array) -> bool:
+	if chosen.size() == count:
+		return true
+	_budget -= 1
+	if _budget <= 0:
+		return false
+	for idx in range(start, cands.size()):
+		var combo : Array = cands[idx]
+		var clash := false
+		for c in combo:
+			if used.has(c.unique_id):
+				clash = true
+				break
+		if clash:
+			continue
+		for c in combo:
+			used[c.unique_id] = true
+		chosen.append(combo)
+		if _pick_disjoint(cands, idx + 1, count, used, chosen):
+			return true
+		chosen.pop_back()
+		for c in combo:
+			used.erase(c.unique_id)
+	return false
+
+
+# Split ALL of `cards` into valid sets (each 3+ cards), in any order.
+# target_count >= 0 forces exactly that many sets.
+# Returns Array of Array[CardData], or [] if impossible.
+func partition_into_sets(cards: Array[CardData], tiplu_seen: bool, opening: bool, target_count: int = -1) -> Array:
+	var out : Array = []
+	_budget = 30000
+	if _partition_rec(cards.duplicate(), tiplu_seen, opening, target_count, out):
+		return out
+	return []
+
+func _partition_rec(remaining: Array[CardData], tiplu_seen: bool, opening: bool, target: int, out: Array) -> bool:
+	if remaining.is_empty():
+		return target < 0 or out.size() == target
+	if target >= 0 and out.size() >= target:
+		return false
 	if remaining.size() < 3:
-		return
+		return false
 
-	# Limit search depth to avoid performance issues
-	if depth > 6:
-		return
+	var first : CardData = remaining[0]
+	var rest  : Array[CardData] = remaining.slice(1)
+	for size in range(2, rest.size() + 1):
+		var leftover : int = rest.size() - size
+		if leftover == 1 or leftover == 2:
+			continue  # Can't form a set from 1-2 cards
+		for combo in _get_combinations(rest, size):
+			_budget -= 1
+			if _budget <= 0:
+				return false
+			var group : Array[CardData] = [first]
+			group.append_array(combo)
+			if not _validate_kind(group, tiplu_seen, opening):
+				continue
+			var left : Array[CardData] = []
+			for c in rest:
+				if not combo.has(c):
+					left.append(c)
+			out.append(group)
+			if _partition_rec(left, tiplu_seen, opening, target, out):
+				return true
+			out.pop_back()
+	return false
 
-	for size in [3, 4, 5]:
-		if remaining.size() < size:
-			break
-		var combos := _get_combinations(remaining, size)
-		for combo in combos:
-			var result := validate_for_opening(combo)
-			if result.is_valid:
-				var new_remaining := remaining.filter(
-					func(c: CardData): return not combo.has(c)
-				)
-				var new_sets := current_sets.duplicate()
-				new_sets.append(combo)
-				_find_sets_recursive(new_remaining, new_sets, results, depth + 1)
+# RULE: you may only pick up the top discard if you can use it in a set
+# with cards already in your hand.
+#   allow_dublee = true -> pairing it with an identical card also counts
+func can_use_discard(card: CardData, hand: Array[CardData], tiplu_seen: bool, allow_dublee: bool) -> bool:
+	if allow_dublee:
+		for h in hand:
+			var pair : Array[CardData] = [h, card]
+			if validate_dublee(pair).is_valid:
+				return true
+	for i in hand.size():
+		for j in range(i + 1, hand.size()):
+			var combo : Array[CardData] = [hand[i], hand[j], card]
+			if validate(combo, tiplu_seen).is_valid:
+				return true
+	return false
+
+# Kept for compatibility: returns [ [set, set, set] ] or []
+func find_opening_sets(hand: Array[CardData]) -> Array:
+	var sets := find_sets(hand, 3, false, true)
+	return [sets] if not sets.is_empty() else []
 
 # Generate all combinations of k cards from array
 func _get_combinations(arr: Array[CardData], k: int) -> Array:

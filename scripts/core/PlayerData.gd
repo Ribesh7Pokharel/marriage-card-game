@@ -156,6 +156,8 @@ func _get_all_scoring_cards() -> Array:
 		all.append_array(s)
 	for s in final_sets:
 		all.append_array(s)
+	for d in dublees:
+		all.append_array(d)
 	return all.filter(func(c: CardData): return c.role != CardData.Role.NORMAL)
 
 

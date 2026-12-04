@@ -2,7 +2,7 @@ extends Node
 
 # ═══════════════════════════════════════════════════════
 #  DeckManager.gd
-#  What it does: Builds the 162-card deck, shuffles it,
+#  What it does: Builds the 159-card deck (3 decks + 3 Wild Jokers), shuffles it,
 #  handles drawing, discarding, and most importantly —
 #  assigns card ROLES once the Tiplu is revealed.
 #
@@ -28,7 +28,6 @@ signal waiting_for_cut(top_count: int, bottom_count: int)
 
 # ── CONSTANTS ───────────────────────────────────────────
 const NUM_DECKS       : int = 3
-const JOKERS_PER_DECK : int = 2
 const HAND_SIZE       : int = 21
 
 
@@ -72,7 +71,8 @@ func build_and_shuffle() -> void:
 				card.role = CardData.Role.NORMAL
 				draw_pile.append(card)
 
-		for joker_idx in JOKERS_PER_DECK:
+		# Wild (Man) Jokers — always wild, always worth 5 points
+		for joker_idx in GameConfig.WILD_JOKERS_PER_DECK:
 			var joker          := CardData.new()
 			joker.suit         = CardData.Suit.JOKER
 			joker.rank         = CardData.Rank.WILD
@@ -294,9 +294,11 @@ func _reshuffle_discard_into_deck() -> void:
 	var new_cards: Array[CardData] = discard_pile.duplicate()
 	new_cards.shuffle()
 
+	# Keep whatever is still in the draw pile (e.g. the Tiplu at the bottom)
+	# underneath the reshuffled cards — never duplicate or lose a card.
+	var leftover : Array[CardData] = draw_pile.duplicate()
 	draw_pile.clear()
-	if tiplu:
-		draw_pile.append(tiplu)
+	draw_pile.append_array(leftover)
 	draw_pile.append_array(new_cards)
 
 	discard_pile.clear()

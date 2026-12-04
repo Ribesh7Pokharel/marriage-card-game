@@ -1,0 +1,38 @@
+# Godot 4 - editor cache (regenerated automatically)
+.godot/
+# NOTE: *.uid, *.import and export_presets.cfg are meant to be committed in Godot 4
+
+# Export credentials (signing passwords / keys — never commit)
+export_credentials.cfg
+
+# Build output
+/build/
+*.apk
+*.aab
+*.pck
+*.zip
+
+# Mono/C# build files (not needed since we use GDScript)
+.mono/
+data_*/
+mono_crash.*.json
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# JetBrains IDEs
+.idea/
+
+# Logs
+*.log
+
+# Temp files
+*.tmp
+*.bak
+*.swp

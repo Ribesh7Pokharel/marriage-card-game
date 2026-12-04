@@ -114,48 +114,35 @@ Control (MainMenu.gd)
 
 ---
 
-## Game Rules (Marriage — Nepali style)
+## Game Rules
 
-- **3 decks** = 162 cards total (52×3 + 6 jokers)
-- **21 cards** dealt to each player
-- **Goal**: empty your hand by forming melds
+The full rules and points table are in the game (main menu → **📜 Rules**), and
+the controls are explained under **🎮 How to Play**. Every point value and
+option lives in one file: `scripts/core/GameConfig.gd` — change a number there
+and the Rules page, the in-game Points window and the scoring all update.
 
-### Melds
-| Type | Definition | Example |
-|------|-----------|---------|
-| **Sequence** | 3+ same-suit, consecutive ranks | 5♠ 6♠ 7♠ 8♠ |
-| **Dublee** | 2 identical cards from different decks | A♥ (deck 0) + A♥ (deck 1) |
-| **Tunnala** | 3 identical cards, one from each deck | K♣×3 |
-
-### Turn structure
-1. **Draw** — from deck or top of discard pile
-2. **Play** — optionally lay melds or add to existing ones
-3. **Discard** — exactly 1 card to end your turn
-
-### Jokers
-- Wild in any meld
-- Can fill gaps in sequences
+Table settings (main menu for offline, lobby for online):
+- **Game mode** — Normal (unseen Maal counts), Murder (unseen Maal disregarded,
+  default), Kidnap (unseen Maal goes to the winner)
+- **Money per point**, **CPU difficulty**
 
 ---
 
-## Multiplayer Setup (Local Network)
+## Online Play (with friends)
 
-### Host
-```
-NetworkManager.host_game("YourName")
-# Listens on port 7777
-```
+1. Main menu → **🌐 Play Online**.
+2. One person presses **Host a game**. The lobby shows their IP address.
+3. Everyone else types that IP and presses **Join**.
+4. The host chooses seats (2–5) and settings, then presses **Start Game**.
+   Empty seats are played by CPUs; if someone disconnects, a CPU takes over.
 
-### Join
-```
-NetworkManager.join_game("192.168.x.x", "YourName")
-```
+- **Same Wi-Fi:** use the local IP shown in the lobby (e.g. `192.168.1.20`).
+- **Different houses:** easiest is for everyone to install the free
+  [Tailscale](https://tailscale.com) app and use the host's `100.x.x.x` IP.
+  Alternatively the host forwards **UDP port 7777** on their router.
 
-For internet play, the host needs to port-forward **7777 UDP** or use a relay.
-
-### Future: relay server
-To avoid port forwarding, integrate **Nakama** (free, open-source):
-→ https://heroiclabs.com/nakama/
+The host's game is the referee: friends send their moves to the host, the host
+checks every rule and sends each player only what they're allowed to see.
 
 ---
 

@@ -179,6 +179,7 @@ func _ready() -> void:
 	_back_btn.pressed.connect(_on_back)
 	outer.add_child(_back_btn)
 
+	UIKit.mobile_friendly_inputs(self)   # Phone keyboard: close + re-fit after typing
 	NetworkManager.lobby_changed.connect(_refresh)
 	NetworkManager.joined_lobby.connect(_refresh)
 	NetworkManager.connection_failed.connect(_on_failed)

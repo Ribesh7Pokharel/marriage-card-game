@@ -297,3 +297,28 @@ static func text_page(root: Control, heading: String, bbcode: String, back_scene
 	back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	back.pressed.connect(func(): root.get_tree().change_scene_to_file(back_scene))
 	vb.add_child(back)
+
+
+# ── PHONE KEYBOARD ──────────────────────────────────────
+# On phones (especially in a browser) the on-screen keyboard can leave the
+# page scrolled or zoomed after it closes. Call this when typing is done.
+static func after_typing() -> void:
+	DisplayServer.virtual_keyboard_hide()
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("window.marriageRefit && window.marriageRefit()", true)
+
+
+# Hook every text box under `node`: Enter closes the keyboard, and leaving
+# the box re-fits the screen.
+static func mobile_friendly_inputs(node: Node) -> void:
+	for c in node.get_children():
+		var le : LineEdit = null
+		if c is LineEdit:
+			le = c
+		elif c is SpinBox:
+			le = (c as SpinBox).get_line_edit()   # The number box's hidden text field
+		if le:
+			le.virtual_keyboard_enabled = true
+			le.text_submitted.connect(func(_t): le.release_focus(); after_typing())
+			le.focus_exited.connect(after_typing)
+		mobile_friendly_inputs(c)

@@ -29,7 +29,7 @@ const MODE_LABELS : Array[String] = [
 # box is pre-filled with this, so a friend only types their name.
 # Put your server's address here after deploying, e.g.
 #   const DEFAULT_SERVER := "marriage-ribesh.onrender.com"
-const DEFAULT_SERVER := ""
+const DEFAULT_SERVER := "marriage-server-nwfu.onrender.com"
 
 # ── DECK ────────────────────────────────────────────────
 const NUM_DECKS              : int = 3

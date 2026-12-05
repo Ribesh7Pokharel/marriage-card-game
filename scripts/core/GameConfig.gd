@@ -24,6 +24,13 @@ const MODE_LABELS : Array[String] = [
 	"Kidnap — unseen Maal goes to the winner",
 ]
 
+# ── ONLINE ──────────────────────────────────────────────
+# The permanent online server (e.g. your Render service). Players' Join
+# box is pre-filled with this, so a friend only types their name.
+# Put your server's address here after deploying, e.g.
+#   const DEFAULT_SERVER := "marriage-ribesh.onrender.com"
+const DEFAULT_SERVER := ""
+
 # ── DECK ────────────────────────────────────────────────
 const NUM_DECKS              : int = 3
 const WILD_JOKERS_PER_DECK   : int = 1   # 3 decks → 3 Wild Jokers (159 cards)

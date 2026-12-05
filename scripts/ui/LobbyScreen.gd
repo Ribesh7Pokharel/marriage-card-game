@@ -66,6 +66,8 @@ func _ready() -> void:
 	_ip_edit = LineEdit.new()
 	_ip_edit.placeholder_text = "Link from your friend, or a host's IP (e.g. 192.168.1.20)"
 	_ip_edit.text = _address_from_page_link()
+	if _ip_edit.text == "":
+		_ip_edit.text = GameConfig.DEFAULT_SERVER
 	_connect_box.add_child(_ip_edit)
 	var join_btn := UIKit.button("Join table", 19)
 	join_btn.custom_minimum_size.y = 50
@@ -140,6 +142,7 @@ func _ready() -> void:
 	NetworkManager.lobby_changed.connect(_refresh)
 	NetworkManager.joined_lobby.connect(_refresh)
 	NetworkManager.connection_failed.connect(_on_failed)
+	NetworkManager.connect_progress.connect(func(msg): _info_label.text = msg)
 
 	if NetworkManager.is_online():
 		_refresh()   # Came back from a game while still connected

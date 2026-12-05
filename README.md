@@ -156,6 +156,39 @@ change every time you run the script.
 > Browsers only run the game from an `https` address, which is why the tunnel
 > is needed for browser players.
 
+### Permanent table: Render server + itch.io page (free)
+A fixed link that works any time — your Mac doesn't need to be on.
+
+**1. Deploy the server on Render** (free plan)
+1. Merge this work into `main` and push.
+2. Sign up at [render.com](https://render.com) with your GitHub account.
+3. Dashboard → **New → Blueprint** → choose this repository. Render reads
+   `render.yaml` and builds the `Dockerfile` (headless Godot server).
+4. When it's live you get an address like `marriage-server-xxxx.onrender.com`.
+
+Free plan: the server sleeps after ~15 minutes with nobody playing. The next
+player sees "Waking the server up…" for up to a minute — the game keeps
+retrying on its own.
+
+**2. Point the game at it**
+In `scripts/core/GameConfig.gd` set:
+```
+const DEFAULT_SERVER := "marriage-server-xxxx.onrender.com"
+```
+Then run `tools/build_all.sh` (the apps now join that server by default too).
+
+**3. Put the page on itch.io**
+1. Run `tools/package_itch.sh` → `build/Marriage-itch.zip`.
+2. On [itch.io](https://itch.io): **Upload new project** → Kind of project:
+   **HTML** → upload the zip → tick **This file will be played in the browser**.
+3. Embed options: viewport **1280 × 720**, tick **Mobile friendly**
+   (orientation: landscape), **Fullscreen button**. Leave
+   *SharedArrayBuffer support* off (not needed).
+4. Save — your link is `https://<you>.itch.io/<game>`. Share that.
+
+> One table per server for now: if a game is already running, others wait
+> until it ends. Rooms/table codes can be added later.
+
 ### Same Wi-Fi with the apps (no tunnel needed)
 Install the Android APK (allow "install unknown apps") or the Mac/Windows app.
 One person presses **Host a table**; the others join with the address shown in

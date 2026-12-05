@@ -1,0 +1,12 @@
+# Render Blueprint — creates the free Marriage game server.
+# Render dashboard → New → Blueprint → pick this repository.
+services:
+  - type: web
+    name: marriage-server
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "10000"

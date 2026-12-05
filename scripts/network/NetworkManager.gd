@@ -23,6 +23,7 @@ signal connection_failed(reason: String)
 signal joined_lobby
 signal server_begin     # Dedicated server: start a new game now
 signal server_reset     # Dedicated server: everyone left mid-game
+signal connect_progress(message: String)   # "Waking the server up…" while retrying
 
 const DEFAULT_PORT : int = 7777
 const GAME_SCENE   : String = "res://scenes/screens/GameScene.tscn"
@@ -50,6 +51,14 @@ var lobby : Dictionary = {}
 
 var _peer : WebSocketMultiplayerPeer = null
 var _broadcast_queued : bool = false
+
+# Free hosting (e.g. Render) puts the server to sleep when nobody plays;
+# the first connection wakes it, which can take about a minute. Retry
+# instead of failing straight away.
+const MAX_CONNECT_ATTEMPTS : int = 8
+const HANDSHAKE_TIMEOUT    : float = 15.0
+var _join_url      : String = ""
+var _join_attempts : int    = 0
 
 
 func _ready() -> void:
@@ -79,6 +88,8 @@ func _ready() -> void:
 		var i := args.find("--port")
 		if i >= 0 and i + 1 < args.size():
 			server_port = int(args[i + 1])
+		elif OS.get_environment("PORT").is_valid_int():
+			server_port = int(OS.get_environment("PORT"))   # Cloud hosts pass the port this way
 		_start_dedicated_server.call_deferred()
 
 
@@ -99,7 +110,8 @@ func my_peer_id() -> int:
 func can_manage() -> bool:
 	if is_host() and not dedicated:
 		return true
-	return is_client() and leader_id == my_peer_id()
+	# Only once we're really in the lobby (while connecting, both ids are 0)
+	return is_client() and leader_id != 0 and lobby.has(my_peer_id()) and leader_id == my_peer_id()
 
 func can_host_here() -> bool:
 	return not OS.has_feature("web")   # Browsers can't open a server
@@ -164,11 +176,19 @@ func join_game(address: String, player_name: String, port: int = DEFAULT_PORT) -
 	var url := server_url(address, port)
 	if url == "":
 		return "Type the server address first."
+	_join_url = url
+	_join_attempts = 0
+	return _try_connect()
+
+
+func _try_connect() -> String:
+	_join_attempts += 1
 	_peer = _new_peer()
-	var err := _peer.create_client(url)
+	_peer.handshake_timeout = HANDSHAKE_TIMEOUT
+	var err := _peer.create_client(_join_url)
 	if err != OK:
 		_peer = null
-		return "Could not connect to %s" % address
+		return "Could not connect to %s" % _join_url
 	multiplayer.multiplayer_peer = _peer
 	return ""
 
@@ -193,6 +213,7 @@ static func server_url(address: String, port: int = DEFAULT_PORT) -> String:
 
 
 func leave(reason: String = "") -> void:
+	_join_url = ""
 	if _peer:
 		_peer.close()
 	_peer = null
@@ -225,6 +246,20 @@ func _on_connected_to_server() -> void:
 
 
 func _on_connection_failed() -> void:
+	# Internet servers on free hosting may be asleep — keep trying for a bit
+	if _join_url.begins_with("wss://") and _join_attempts < MAX_CONNECT_ATTEMPTS:
+		if _peer:
+			_peer.close()
+		_peer = null
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+		connect_progress.emit("Waking the server up — this can take up to a minute... (try %d of %d)" % [
+			_join_attempts + 1, MAX_CONNECT_ATTEMPTS])
+		await get_tree().create_timer(2.0).timeout
+		if _join_url != "" and _peer == null:
+			var err := _try_connect()
+			if err != "":
+				connection_failed.emit(err)
+		return
 	leave()
 	connection_failed.emit("Could not reach the table. Check the address and that the server is running.")
 

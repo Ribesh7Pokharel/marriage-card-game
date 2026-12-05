@@ -1,0 +1,7 @@
+.git
+.godot
+build
+tools
+*.md
+Dockerfile
+render.yaml

@@ -186,6 +186,15 @@ Then run `tools/build_all.sh` (the apps now join that server by default too).
    *SharedArrayBuffer support* off (not needed).
 4. Save — your link is `https://<you>.itch.io/<game>`. Share that.
 
+**Updating itch.io in one command (butler)**
+After installing [butler](https://itch.io/docs/butler/installing.html) and running
+`butler login` once:
+```
+tools/publish_itch.sh          # rebuild + upload the browser version
+tools/publish_itch.sh --all    # also upload the Android / Mac / Windows apps
+```
+It uploads to `duplicate-6919/marriage-card-game` (change with `ITCH_TARGET=`).
+
 **Tables (rooms):** many groups can play at once. In Play Online, leave the
 code empty and press **Start a new table** to get a 4-letter code (e.g. `K7QM`),
 then **Copy invite** and send it. Friends type the code and press **Join table**.

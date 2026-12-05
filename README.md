@@ -166,6 +166,12 @@ A fixed link that works any time — your Mac doesn't need to be on.
    `render.yaml` and builds the `Dockerfile` (headless Godot server).
 4. When it's live you get an address like `marriage-server-xxxx.onrender.com`.
 
+Opening the server address in a browser shows a small landing page with a
+**Play now** button (it links to the itch.io page — change `PLAY_URL` in
+`server/front.py` or set it as an environment variable on Render). Game
+connections go straight through to the Godot server behind it; `/health`
+answers `ok` for Render's health check.
+
 Free plan: the server sleeps after ~15 minutes with nobody playing. The next
 player sees "Waking the server up…" for up to a minute — the game keeps
 retrying on its own.

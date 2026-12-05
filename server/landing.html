@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marriage — card game server</title>
+<meta name="description" content="Home of the Marriage card game's online tables. Play in your browser or on your phone.">
+<style>
+  :root { --gold: #f5b32e; --cream: #faf5e6; --mint: #b8e0c2; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--cream);
+    background: radial-gradient(ellipse at 50% 42%, #1b6b35 0%, #0d4220 55%, #04190c 100%);
+    display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
+    padding: 24px 16px; text-align: center;
+  }
+  main { width: min(560px, 100%); }
+  .cards { display: flex; justify-content: center; margin-bottom: 18px; height: 120px; }
+  .card {
+    width: 70px; height: 100px; background: #fff; border-radius: 9px;
+    box-shadow: 0 6px 16px rgba(0,0,0,.4); margin: 0 -10px; position: relative;
+    font: 700 22px Georgia, serif; padding: 6px 8px; text-align: left;
+  }
+  .card .big { position: absolute; inset: 0; display: grid; place-items: center; font-size: 38px; }
+  .red { color: #cc1420; } .blk { color: #1a1a1f; } .jk { color: #7319b3; }
+  .c1 { transform: rotate(-16deg) translateY(14px); } .c2 { transform: rotate(-6deg) translateY(2px); }
+  .c3 { transform: rotate(6deg) translateY(2px); }    .c4 { transform: rotate(16deg) translateY(14px); }
+  h1 { font: 700 clamp(48px, 12vw, 84px)/1 Georgia, "Times New Roman", serif; color: var(--gold);
+       text-shadow: 2px 3px 0 rgba(0,0,0,.45); }
+  .tag { letter-spacing: .18em; font-size: 13px; color: var(--mint); margin: 10px 0 26px; }
+  .panel { background: rgba(4, 18, 10, .78); border: 1px solid rgba(255,255,255,.12);
+           border-radius: 18px; padding: 24px; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
+  .status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--mint); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #5fd35f; box-shadow: 0 0 10px #5fd35f; }
+  p { line-height: 1.55; margin: 14px 0 20px; color: rgba(250,245,230,.85); font-size: 15px; }
+  a.play {
+    display: inline-block; padding: 14px 40px; border-radius: 30px; font-size: 19px; font-weight: 600;
+    text-decoration: none; color: var(--gold); background: #0f3a1d; border: 2px solid var(--gold);
+    box-shadow: 0 0 18px rgba(245,179,46,.35); transition: transform .12s, box-shadow .12s;
+  }
+  a.play:hover { transform: translateY(-2px); box-shadow: 0 0 28px rgba(245,179,46,.55); }
+  .steps { text-align: left; margin-top: 22px; font-size: 14px; color: rgba(250,245,230,.8); }
+  .steps li { margin: 6px 0 6px 18px; }
+  .small { margin-top: 18px; font-size: 12px; color: rgba(255,255,255,.4); }
+</style>
+</head>
+<body>
+<main>
+  <div class="cards" aria-hidden="true">
+    <div class="card c1 red">3<div class="big">♥</div></div>
+    <div class="card c2 red">4<div class="big">♥</div></div>
+    <div class="card c3 jk">★<div class="big">★</div></div>
+    <div class="card c4 blk">K<div class="big">♠</div></div>
+  </div>
+  <h1>Marriage</h1>
+  <div class="tag">THE CLASSIC NEPALI CARD GAME</div>
+  <div class="panel">
+    <div class="status"><span class="dot"></span> Game server is online</div>
+    <p>This address runs the online tables for <strong>Marriage</strong>.
+       You don't play here — open the game, and it connects to this server for you.</p>
+    <a class="play" href="{{PLAY_URL}}">Play now</a>
+    <ol class="steps">
+      <li>Open the game (browser, phone, or the Android / Mac / Windows app).</li>
+      <li>Tap <strong>Play Online</strong> and type your name.</li>
+      <li>Leave the code empty to <strong>start a table</strong>, or enter a friend's code to <strong>join</strong>.</li>
+    </ol>
+  </div>
+  <div class="small">Marriage card game · online tables</div>
+</main>
+</body>
+</html>

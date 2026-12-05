@@ -6,7 +6,9 @@ extends Control
 #  Face: rounded white card, rank + suit in two corners,
 #  a big suit in the middle, a coloured tag for Maal.
 #  Back: deep red with a gold diamond pattern.
-#  Click → `pressed` signal. Selected cards lift + glow.
+#  Tap → `pressed` signal. Selected cards lift + glow.
+#  Press and move → drag the card (works with touch too).
+#  Drops onto this card are handed to `on_drop`.
 # ═══════════════════════════════════════════════════════
 
 signal pressed
@@ -33,6 +35,13 @@ var dimmed     : bool  = false
 var interactive: bool  = false
 var lift       : float = 0.0     # Current lift (animated)
 var headroom   : float = 0.0     # Empty space above the card so it can lift
+var draggable  : bool  = false
+var on_drop    : Callable         # func(target: CardView, at: Vector2, data: Dictionary)
+var can_drop   : Callable         # func(target: CardView, at: Vector2, data: Dictionary) -> bool
+
+const TAP_SLOP := 14.0            # Max finger movement that still counts as a tap
+var _press_pos  := Vector2.ZERO
+var _press_down := false
 
 var _hover := false
 var _font  : Font
@@ -80,9 +89,53 @@ func _animate_lift() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not interactive:
 		return
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		pressed.emit()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_press_down = true
+			_press_pos = event.position
+		elif _press_down:
+			_press_down = false
+			# A tap (not a drag) selects / unselects the card
+			if event.position.distance_to(_press_pos) <= TAP_SLOP:
+				pressed.emit()
 		accept_event()
+
+
+# ── DRAG & DROP ─────────────────────────────────────────
+func _get_drag_data(_at: Vector2) -> Variant:
+	if not draggable or card == null:
+		return null
+	_press_down = false
+	var w := custom_minimum_size.x
+	var h := custom_minimum_size.y - headroom
+	var holder := Control.new()
+	var ghost := CardView.make(card, Vector2(w, h) * 1.12)
+	ghost.show_role = show_role
+	ghost.position = -ghost.size / 2.0
+	ghost.rotation = deg_to_rad(-6)
+	ghost.modulate.a = 0.95
+	holder.add_child(ghost)
+	set_drag_preview(holder)
+	modulate.a = 0.3   # Leave a faded "hole" where the card was
+	return {"kind": "card", "id": card.unique_id}
+
+
+func _can_drop_data(at: Vector2, data: Variant) -> bool:
+	if not (data is Dictionary and data.get("kind") == "card"):
+		return false
+	if can_drop.is_valid():
+		return can_drop.call(self, at, data)
+	return on_drop.is_valid()
+
+
+func _drop_data(at: Vector2, data: Variant) -> void:
+	if on_drop.is_valid():
+		on_drop.call(self, at, data)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_DRAG_END:
+		modulate.a = 1.0
 
 
 func _draw() -> void:

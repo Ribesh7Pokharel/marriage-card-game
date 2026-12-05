@@ -20,13 +20,28 @@ static var _title_font : Font = null
 static var _theme : Theme = null
 
 
+# Bundled fonts (DejaVu, free licence — see assets/fonts/DejaVu-LICENSE.txt).
+# Browsers have no system fonts, so the web version uses these directly; on
+# desktop / Android they fill in any symbol the system font lacks (♠ ♥ ♦ ♣ ★ ↻).
+const FONT_REGULAR := "res://assets/fonts/DejaVuSans.ttf"
+const FONT_BOLD    := "res://assets/fonts/DejaVuSans-Bold.ttf"
+const FONT_TITLE   := "res://assets/fonts/DejaVuSerif-Bold.ttf"
+
+
+static func _make_font(names: PackedStringArray, weight: int, bundled: String) -> Font:
+	var file : Font = load(bundled)
+	if OS.has_feature("web"):
+		return file
+	var f := SystemFont.new()
+	f.font_names = names
+	f.font_weight = weight
+	f.fallbacks = [file]
+	return f
+
+
 static func font() -> Font:
 	if _font == null:
-		var f := SystemFont.new()
-		f.font_names = PackedStringArray(["Avenir Next", "Segoe UI", "Helvetica Neue", "Arial", "Noto Sans"])
-		f.font_weight = 500
-		f.antialiasing = TextServer.FONT_ANTIALIASING_LCD
-		_font = f
+		_font = _make_font(PackedStringArray(["Avenir Next", "Segoe UI", "Helvetica Neue", "Roboto", "Arial"]), 500, FONT_REGULAR)
 	return _font
 
 
@@ -34,19 +49,13 @@ static var _bold_font : Font = null
 
 static func bold_font() -> Font:
 	if _bold_font == null:
-		var f := SystemFont.new()
-		f.font_names = PackedStringArray(["Avenir Next", "Segoe UI", "Helvetica Neue", "Arial", "Noto Sans"])
-		f.font_weight = 700
-		_bold_font = f
+		_bold_font = _make_font(PackedStringArray(["Avenir Next", "Segoe UI", "Helvetica Neue", "Roboto", "Arial"]), 700, FONT_BOLD)
 	return _bold_font
 
 
 static func title_font() -> Font:
 	if _title_font == null:
-		var f := SystemFont.new()
-		f.font_names = PackedStringArray(["Georgia", "Times New Roman", "Noto Serif", "Serif"])
-		f.font_weight = 700
-		_title_font = f
+		_title_font = _make_font(PackedStringArray(["Georgia", "Times New Roman", "Noto Serif", "Serif"]), 700, FONT_TITLE)
 	return _title_font
 
 
@@ -162,6 +171,7 @@ shader_type canvas_item;
 uniform vec4 center_color : source_color = vec4(0.10, 0.42, 0.21, 1.0);
 uniform vec4 edge_color   : source_color = vec4(0.02, 0.12, 0.06, 1.0);
 uniform float aspect = 1.6;
+uniform float drop_glow = 0.0;   // 1 while a card is being dragged and can be thrown
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void fragment() {
 	vec2 uv = UV - vec2(0.5, 0.45);
@@ -172,9 +182,13 @@ void fragment() {
 	float n = hash(floor(FRAGCOORD.xy)) * 0.05 - 0.025;
 	float n2 = hash(floor(FRAGCOORD.xy * 0.5) + 7.0) * 0.03 - 0.015;
 	col += n + n2;
-	// faint table outline
-	float ring = abs(length((UV - vec2(0.5, 0.42)) / vec2(0.47, 0.36)) - 1.0);
-	col = mix(col, vec3(0.96, 0.70, 0.18), (1.0 - smoothstep(0.0, 0.004, ring)) * 0.18);
+	// table outline (glows green while you can drop a card on the table)
+	float ring_d = length((UV - vec2(0.5, 0.42)) / vec2(0.47, 0.36));
+	float ring = abs(ring_d - 1.0);
+	vec3 ring_col = mix(vec3(0.96, 0.70, 0.18), vec3(0.45, 0.95, 0.55), drop_glow);
+	float ring_w = mix(0.004, 0.022, drop_glow);
+	col = mix(col, ring_col, (1.0 - smoothstep(0.0, ring_w, ring)) * mix(0.18, 0.9, drop_glow));
+	col += vec3(0.02, 0.11, 0.04) * drop_glow * (1.0 - smoothstep(0.9, 1.0, ring_d));
 	COLOR = vec4(col, 1.0);
 }
 """

@@ -128,21 +128,44 @@ Table settings (main menu for offline, lobby for online):
 
 ---
 
-## Online Play (with friends)
+## Play with Friends (browser, phone, or app)
 
-1. Main menu → **🌐 Play Online**.
-2. One person presses **Host a game**. The lobby shows their IP address.
-3. Everyone else types that IP and presses **Join**.
-4. The host chooses seats (2–5) and settings, then presses **Start Game**.
-   Empty seats are played by CPUs; if someone disconnects, a CPU takes over.
+### Build everything
+```
+tools/build_all.sh
+```
+Creates `build/web/` (browser version), `build/Marriage-Android.apk`,
+`build/Marriage-Mac.zip` and `build/Marriage-Windows.zip`.
 
-- **Same Wi-Fi:** use the local IP shown in the lobby (e.g. `192.168.1.20`).
-- **Different houses:** easiest is for everyone to install the free
-  [Tailscale](https://tailscale.com) app and use the host's `100.x.x.x` IP.
-  Alternatively the host forwards **UDP port 7777** on their router.
+### Open a table for friends anywhere (no installs for them)
+One-time setup on the hosting Mac: `brew install cloudflared` (free, no account).
+```
+tools/host_online.sh
+```
+It starts the game server and the browser version on this Mac, creates two
+free temporary `trycloudflare.com` links, and prints the one to send:
 
-The host's game is the referee: friends send their moves to the host, the host
-checks every rule and sends each player only what they're allowed to see.
+    https://<something>.trycloudflare.com/?server=<something-else>.trycloudflare.com
+
+Friends open it in any browser — iPhone, Android or computer — type a name and
+press **Join table**. The first to join is the **table leader** (picks seats and
+settings, presses Start). Empty seats are CPUs; if someone drops, a CPU takes
+over. Keep the terminal open while playing; Ctrl+C closes the table. The links
+change every time you run the script.
+
+> Browsers only run the game from an `https` address, which is why the tunnel
+> is needed for browser players.
+
+### Same Wi-Fi with the apps (no tunnel needed)
+Install the Android APK (allow "install unknown apps") or the Mac/Windows app.
+One person presses **Host a table**; the others join with the address shown in
+the host's lobby, e.g. `192.168.1.20`. Browsers can't host.
+
+### How online play works
+The server (or hosting app) runs the real game and is the referee: players only
+send their moves, it checks every rule, and sends each player only what they
+are allowed to see — nobody can peek at other hands. Online play uses
+WebSockets, so the same game works in browsers, on Android and on desktop.
 
 ---
 

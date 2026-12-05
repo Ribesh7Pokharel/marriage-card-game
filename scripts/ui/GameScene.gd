@@ -49,6 +49,20 @@ var _btn_menu          : Button = null
 var _last_turn_seen    : int    = -1
 var _ready_sent        : bool   = false
 
+# The player's own arrangement of their hand (card ids, left → right).
+# Starts sorted by suit; after that it only changes when the player drags
+# cards or presses a Sort button. New cards are added on the right.
+var _hand_order        : Array  = []
+var _last_drawn_id     : String = ""
+var _dragging          : bool   = false
+var _hand_step         : float  = 60.0
+var _L                 : Dictionary = {}   # Responsive layout metrics
+var _felt              : ColorRect = null
+
+# The oval table drawn on the felt (same numbers as UIKit's felt shader)
+const TABLE_CENTER := Vector2(0.5, 0.42)
+const TABLE_RADII  := Vector2(0.47, 0.36)
+
 const MENU_SCENE := "res://scenes/screens/MainMenu.tscn"
 
 # ══════════════════════════════════════════════════════════
@@ -57,6 +71,9 @@ const MENU_SCENE := "res://scenes/screens/MainMenu.tscn"
 func _ready() -> void:
 	_apply_style()
 	_build_extra_buttons()
+	_setup_touch_controls()
+	_layout()
+	get_viewport().size_changed.connect(_on_viewport_resized)
 	_connect_signals()
 	_connect_buttons()
 	_hide_all_panels()
@@ -77,7 +94,7 @@ func _apply_style() -> void:
 	for c in $UI.get_children():
 		if c is Control:
 			c.theme = th
-	UIKit.background($UI)
+	_felt = UIKit.background($UI)
 
 	$UI/TopBar.add_theme_stylebox_override("panel",
 		UIKit.style_box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 0, 20, 8))
@@ -94,10 +111,10 @@ func _apply_style() -> void:
 
 	for path in ["DeckPile/DeckPileLabel", "DiscardPile/DiscardPileLabel", "TipluPile/TipluPileLabel"]:
 		var l : Label = $UI/TableCenter/PilesRow.get_node(path)
-		l.add_theme_font_size_override("font_size", 12)
+		l.add_theme_font_size_override("font_size", 14)
 		l.add_theme_color_override("font_color", UIKit.GOLD)
 	var cap : Label = $UI/TableCenter/PilesRow/TipluPile/TipluCaption
-	cap.add_theme_font_size_override("font_size", 12)
+	cap.add_theme_font_size_override("font_size", 13)
 	cap.add_theme_color_override("font_color", UIKit.MINT)
 	discard_label.add_theme_font_size_override("font_size", 12)
 	discard_label.add_theme_color_override("font_color", Color(1, 0.75, 0.6))
@@ -164,6 +181,266 @@ func _apply_style() -> void:
 	$UI.add_child(dim)
 	$UI.move_child(dim, cut_panel.get_index())
 
+# ── RESPONSIVE LAYOUT ────────────────────────────────────
+# Everything is placed from the screen size, so the table works on
+# phones (landscape), tablets and desktop. Heights scale with the screen;
+# the hand overlaps cards more when space is tight.
+func _on_viewport_resized() -> void:
+	_layout()
+	if not GameState.players.is_empty():
+		_refresh_hand()
+		_refresh_floor_sets()
+		_update_deck_display()
+		_update_discard_display()
+		_update_tiplu_label()
+		_update_action_buttons()
+
+
+func _layout() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	var ins := _safe_insets(vp)
+	var h := vp.y
+	var top_h   : float = 46.0
+	var act_h   : float = clampf(h * 0.085, 50, 66)
+	var card_h  : float = clampf(h * 0.19, 104, 170)        # visible hand-card height
+	var head    : float = 24.0                               # lift room above cards
+	var hand_card := Vector2(roundf(card_h * 0.7), card_h + head)
+	var hand_h  : float = hand_card.y + 34                   # + header row
+	var floor_h : float = clampf(h * 0.085, 54, 72)
+	var opp_h   : float = clampf(h * 0.13, 84, 120)
+	var pile_h  : float = clampf(h * 0.16, 92, 132)
+	_L = {
+		"hand_card": hand_card, "head": head,
+		"pile": Vector2(roundf(pile_h * 0.71), pile_h),
+		"floor_top": -(act_h + ins.b + hand_h + floor_h),
+		"floor_bottom": -(act_h + ins.b + hand_h),
+		"inset_l": ins.l, "inset_r": ins.r,
+	}
+
+	_place($UI/TopBar, 0, 0, 1, 0, ins.l, ins.t, -ins.r, ins.t + top_h)
+	_place(opponents_area, 0, 0, 1, 0, ins.l + 8, ins.t + top_h + 6, -ins.r - 8, ins.t + top_h + 6 + opp_h)
+	_place($UI/ActionBar, 0, 1, 1, 1, ins.l, -act_h - ins.b, -ins.r, -ins.b)
+	_place($UI/HandArea, 0, 1, 1, 1, ins.l + 10, -act_h - ins.b - hand_h, -ins.r - 10, -act_h - ins.b)
+	_place($UI/TableCenter, 0, 0, 1, 1, ins.l + 20, ins.t + top_h + opp_h + 10, -ins.r - 20, _L.floor_top)
+	$UI/HandArea/HandScroll.custom_minimum_size.y = hand_card.y + 6
+	for path in ["DeckPile/DeckSlot", "DiscardPile/DiscardSlot", "TipluPile/TipluSlot"]:
+		($UI/TableCenter/PilesRow.get_node(path) as Control).custom_minimum_size = _L.pile
+	for b in [btn_open_sets, btn_finish]:
+		b.custom_minimum_size = Vector2(clampf(vp.x * 0.13, 150, 220), act_h - 12)
+
+
+func _place(c: Control, al: float, at: float, ar: float, ab: float,
+		ol: float, ot: float, o_r: float, ob: float) -> void:
+	c.anchor_left = al; c.anchor_top = at; c.anchor_right = ar; c.anchor_bottom = ab
+	c.offset_left = ol; c.offset_top = ot; c.offset_right = o_r; c.offset_bottom = ob
+
+
+# Phone notches / rounded corners: keep UI inside the safe area
+func _safe_insets(vp: Vector2) -> Dictionary:
+	var z := {"l": 0.0, "t": 0.0, "r": 0.0, "b": 0.0}
+	if not OS.has_feature("mobile"):
+		return z
+	var win := Vector2(DisplayServer.window_get_size())
+	if win.x <= 0 or win.y <= 0:
+		return z
+	var safe := DisplayServer.get_display_safe_area()
+	var sx := vp.x / win.x
+	var sy := vp.y / win.y
+	z.l = maxf(0, safe.position.x * sx)
+	z.t = maxf(0, safe.position.y * sy)
+	z.r = maxf(0, (win.x - safe.end.x) * sx)
+	z.b = maxf(0, (win.y - safe.end.y) * sy)
+	return z
+
+
+func _pile_size() -> Vector2:
+	return _L.get("pile", Vector2(88, 124))
+
+
+# ── TOUCH CONTROLS ───────────────────────────────────────
+# Tap the deck to draw. Tap the discard pile to pick it up, or — with one
+# card selected — to throw it. Drag a card onto the discard pile to throw,
+# or onto another card in your hand to move it there.
+func _setup_touch_controls() -> void:
+	var deck_slot : Control = $UI/TableCenter/PilesRow/DeckPile/DeckSlot
+	var disc_slot : Control = $UI/TableCenter/PilesRow/DiscardPile/DiscardSlot
+	for slot in [deck_slot, disc_slot]:
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP
+		slot.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	deck_slot.gui_input.connect(_on_deck_slot_input)
+	disc_slot.gui_input.connect(_on_discard_slot_input)
+	# Throwing: drop a card ANYWHERE on the oval table. A full-screen catcher
+	# sits just above the felt, and everything on the table forwards drops to it.
+	var zone := Control.new()
+	zone.name = "TableDropZone"
+	zone.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	zone.mouse_filter = Control.MOUSE_FILTER_PASS
+	$UI.add_child(zone)
+	$UI.move_child(zone, _felt.get_index() + 1)
+	for c in [zone, disc_slot, deck_slot, $UI/TableCenter, opponents_area]:
+		c.set_drag_forwarding(Callable(), _can_drop_on_table, _drop_on_table)
+
+	# Dropping on empty space in the hand moves the card to the end
+	hand_container.mouse_filter = Control.MOUSE_FILTER_PASS
+	hand_container.set_drag_forwarding(Callable(), _can_drop_on_hand, _drop_on_hand)
+
+	# Cards always fit, so the hand never scrolls (scrolling fights card drags on touch)
+	$UI/HandArea/HandScroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	$UI/HandArea.resized.connect(_fit_hand_spacing)
+
+	# The piles replace these buttons
+	btn_draw_deck.hide()
+	btn_draw_disc.hide()
+	btn_discard.hide()
+
+
+func _is_tap(event: InputEvent) -> bool:
+	return event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed
+
+
+func _on_deck_slot_input(event: InputEvent) -> void:
+	if not _is_tap(event):
+		return
+	if GameState.is_my_turn() and GameState.phase == GameState.Phase.DRAW:
+		_on_draw_deck_pressed()
+
+
+func _on_discard_slot_input(event: InputEvent) -> void:
+	if not _is_tap(event) or not GameState.is_my_turn():
+		return
+	match GameState.phase:
+		GameState.Phase.DRAW:
+			_on_draw_discard_pressed()
+		GameState.Phase.PLAY:
+			if _selected_card_ids.size() == 1:
+				_throw_card(_selected_card_ids[0])
+			else:
+				_flash_status("Drag a card here to throw it — or select one card and tap the pile.", false)
+
+
+func _can_drop_on_table(_at: Vector2, data: Variant) -> bool:
+	return data is Dictionary and data.get("kind") == "card" \
+		and GameState.is_my_turn() and GameState.phase == GameState.Phase.PLAY \
+		and _pointer_on_table()
+
+
+func _drop_on_table(_at: Vector2, data: Variant) -> void:
+	_throw_card(data["id"])
+
+
+# Is the pointer inside the oval table (and not over your own hand)?
+func _pointer_on_table() -> bool:
+	var vp := get_viewport().get_visible_rect().size
+	var m := get_viewport().get_mouse_position()
+	if $UI/HandArea.get_global_rect().has_point(m):
+		return false
+	var d := (m / vp - TABLE_CENTER) / TABLE_RADII
+	return d.length() <= 1.0
+
+
+func _throw_card(uid: String) -> void:
+	if GameState.discard_card(GameState.local_player, uid):
+		_selected_card_ids.erase(uid)
+
+
+func _can_drop_on_hand(_at: Vector2, data: Variant) -> bool:
+	return data is Dictionary and data.get("kind") == "card" and _hand_order.has(data["id"])
+
+
+func _drop_on_hand(_at: Vector2, data: Variant) -> void:
+	var src : String = data["id"]
+	_hand_order.erase(src)
+	# Left of the first card → start, otherwise → end
+	var mx : float = hand_container.get_local_mouse_position().x
+	if hand_container.get_child_count() > 0 and mx < (hand_container.get_child(0) as Control).position.x:
+		_hand_order.insert(0, src)
+	else:
+		_hand_order.append(src)
+	_refresh_hand()
+
+
+# Dropped onto another card in the hand: insert before or after it
+func _on_card_dropped_on_card(target: CardView, _at: Vector2, data: Dictionary) -> void:
+	var src : String = data["id"]
+	var dst : String = target.card.unique_id
+	if src == dst or not _hand_order.has(src):
+		return
+	# Use the pointer position directly (the drop position Godot passes can be
+	# in the wrong space when the window is scaled)
+	var local_x : float = target.get_local_mouse_position().x
+	var visible_w : float = minf(_hand_step, target.size.x)
+	var after : bool = local_x > visible_w * 0.5
+	_hand_order.erase(src)
+	var idx : int = _hand_order.find(dst)
+	if after:
+		idx += 1
+	_hand_order.insert(idx, src)
+	_refresh_hand()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_DRAG_BEGIN:
+		_dragging = true
+		_update_action_buttons()
+	elif what == NOTIFICATION_DRAG_END:
+		_dragging = false
+		_update_action_buttons()
+
+
+func _sort_hand(mode: String) -> void:
+	if GameState.players.is_empty():
+		return
+	_hand_order = _sorted_ids(GameState.get_my_hand(), mode)
+	_refresh_hand()
+	_flash_status("Sorted by %s — drag cards to arrange them your own way." % ("suit" if mode == "suit" else "number"), false)
+
+
+const SUIT_ORDER := {
+	CardData.Suit.SPADES: 0, CardData.Suit.HEARTS: 1,
+	CardData.Suit.CLUBS: 2, CardData.Suit.DIAMONDS: 3, CardData.Suit.JOKER: 4,
+}
+
+func _sorted_ids(hand: Array, mode: String) -> Array:
+	var cards : Array = hand.duplicate()
+	cards.sort_custom(func(a: CardData, b: CardData) -> bool:
+		if a.is_wild_joker != b.is_wild_joker:
+			return b.is_wild_joker            # Jokers on the far right
+		var sa : int = SUIT_ORDER.get(a.suit, 4)
+		var sb : int = SUIT_ORDER.get(b.suit, 4)
+		if mode == "rank":
+			if a.rank_value != b.rank_value:
+				return a.rank_value < b.rank_value
+			return sa < sb
+		if sa != sb:
+			return sa < sb
+		return a.rank_value < b.rank_value
+	)
+	return cards.map(func(c: CardData): return c.unique_id)
+
+
+func _set_glow(slot: Control, on: bool, color: Color = UIKit.GOLD) -> void:
+	var glow : Panel = slot.get_node_or_null("Glow")
+	if not on:
+		if glow:
+			glow.queue_free()
+		return
+	if glow == null:
+		glow = Panel.new()
+		glow.name = "Glow"
+		glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(glow)
+		var tw := glow.create_tween().set_loops()
+		tw.tween_property(glow, "modulate:a", 0.45, 0.6).set_trans(Tween.TRANS_SINE)
+		tw.tween_property(glow, "modulate:a", 1.0, 0.6).set_trans(Tween.TRANS_SINE)
+	slot.move_child(glow, 0)
+	var sb := UIKit.style_box(Color(color.r, color.g, color.b, 0.12), color, 3, 14)
+	sb.shadow_color = Color(color.r, color.g, color.b, 0.55)
+	sb.shadow_size = 16
+	glow.add_theme_stylebox_override("panel", sb)
+	glow.position = Vector2(-7, -9)
+	glow.size = _pile_size() + Vector2(14, 16)
+
+
 func _update_backdrop() -> void:
 	var dim := $UI.get_node_or_null("Backdrop")
 	if dim:
@@ -199,15 +476,48 @@ func _on_seat_became_cpu(seat: int) -> void:
 	_refresh_opponents()
 
 func _build_extra_buttons() -> void:
+	# Small buttons live in the top bar so the bottom stays clear on phones
+	var bar : HBoxContainer = $UI/TopBar/TopBarHBox
 	_btn_points = Button.new()
 	_btn_points.text = "Points"
 	_btn_points.tooltip_text = "Points table and your current Maal"
-	_btn_points.custom_minimum_size = Vector2(130, 0)
-	_btn_points.add_theme_font_size_override("font_size", 17)
-	_btn_points.custom_minimum_size.y = 50
-	_btn_points.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	$UI/ActionBar.add_child(_btn_points)
+	bar.add_child(_btn_points)
 	_btn_points.pressed.connect(_show_points_dialog)
+	btn_hint.reparent(bar)
+	if OS.has_feature("web"):
+		# Phone browsers: go fullscreen so the address bar doesn't eat the table
+		var fs := Button.new()
+		fs.text = "Fullscreen"
+		fs.add_theme_font_size_override("font_size", 14)
+		fs.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		fs.pressed.connect(func():
+			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN))
+		bar.add_child(fs)
+		bar.move_child(fs, btn_quit.get_index())
+	for b in [btn_hint, _btn_points]:
+		b.add_theme_font_size_override("font_size", 14)
+		b.custom_minimum_size = Vector2(90, 0)
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		bar.move_child(b, btn_quit.get_index())
+
+	# Hand header: label + sort buttons
+	var header := HBoxContainer.new()
+	header.alignment = BoxContainer.ALIGNMENT_CENTER
+	header.add_theme_constant_override("separation", 10)
+	$UI/HandArea.add_child(header)
+	$UI/HandArea.move_child(header, 0)
+	hand_label.reparent(header)
+	for pair in [["Sort by suit", "suit"], ["Sort by number", "rank"]]:
+		var sb := Button.new()
+		sb.text = pair[0]
+		sb.add_theme_font_size_override("font_size", 12)
+		sb.add_theme_stylebox_override("normal", UIKit.style_box(Color(0, 0, 0, 0.3), UIKit.GOLD_DIM, 1, 12, 10, 2))
+		sb.add_theme_stylebox_override("hover", UIKit.style_box(Color(0, 0, 0, 0.45), UIKit.GOLD, 1, 12, 10, 2))
+		sb.add_theme_stylebox_override("pressed", UIKit.style_box(Color(0, 0, 0, 0.45), UIKit.GOLD, 1, 12, 10, 2))
+		sb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		sb.pressed.connect(_sort_hand.bind(pair[1]))
+		header.add_child(sb)
 
 	_btn_menu = Button.new()
 	_btn_menu.text = "Main Menu"
@@ -363,8 +673,8 @@ func _on_phase_changed(new_phase: GameState.Phase) -> void:
 func _on_card_drawn(player_index: int, card: CardData) -> void:
 	if player_index == GameState.local_player:
 		if card:
-			_flash_status("Drew: %s" % card.display_name(), false)
-			_show_drawn_card_popup(card)
+			_last_drawn_id = card.unique_id   # Highlighted in the hand — no popup over the table
+			_flash_status("You drew %s — it's on the right of your hand." % card.display_name(), false)
 		_refresh_hand()
 	_update_deck_display()
 	_update_discard_display()
@@ -431,16 +741,18 @@ func _on_waiting_for_cut(top_count: int, bottom_count: int) -> void:
 		btn_cut_right.get_node("PileLabel").text = "Right pile\n%d cards" % bottom_count
 
 func _on_game_won(_winner_index: int, _scores: Array) -> void:
+	_refresh_hand()
+	_refresh_floor_sets()
 	if win_panel:
 		win_panel.show()
 	_update_play_again_button()
 
 func _update_play_again_button() -> void:
-	if NetworkManager.is_host():
+	if NetworkManager.is_online() and NetworkManager.can_manage():
 		btn_play_again.text = "Play Again (everyone)"
 		btn_play_again.disabled = false
 	elif GameState.is_multiplayer:
-		btn_play_again.text = "Waiting for host to start again..."
+		btn_play_again.text = "Waiting for the table leader to start again..."
 		btn_play_again.disabled = true
 	else:
 		btn_play_again.text = "Play Again"
@@ -602,16 +914,17 @@ func _update_tiplu_label() -> void:
 		c.queue_free()
 	if GameState.players.is_empty():
 		return
+	var ps := _pile_size()
 	var tiplu : CardData = GameState.get_tiplu()
 	var me_seen : bool = GameState.get_my_player().has_seen_tiplu
 	var cut_done : bool = tiplu != null or GameState.players.any(func(p): return p.has_seen_tiplu)
 	if tiplu and me_seen:
-		var v := CardView.make(tiplu, Vector2(88, 124))
+		var v := CardView.make(tiplu, ps)
 		v.show_role = true
 		slot.add_child(v)
 		cap.text = "Jhiplu %s  ·  Poplu %s" % [_jhiplu_label(tiplu), _poplu_label(tiplu)]
 	elif cut_done:
-		slot.add_child(CardView.make(null, Vector2(88, 124), false))
+		slot.add_child(CardView.make(null, ps, false))
 		cap.text = "Hidden — show your sets to see it"
 	else:
 		slot.add_child(_empty_slot())
@@ -619,7 +932,7 @@ func _update_tiplu_label() -> void:
 
 func _empty_slot() -> Panel:
 	var e := Panel.new()
-	e.size = Vector2(88, 124)
+	e.size = _pile_size()
 	e.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	e.add_theme_stylebox_override("panel", UIKit.style_box(Color(0, 0, 0, 0.18), Color(1, 1, 1, 0.22), 2, 10))
 	return e
@@ -829,7 +1142,7 @@ func _on_quit() -> void:
 	get_tree().change_scene_to_file(MENU_SCENE)
 
 func _on_play_again() -> void:
-	if NetworkManager.is_host():
+	if NetworkManager.is_online() and NetworkManager.can_manage():
 		NetworkManager.start_online_game()      # Same table, new deal for everyone
 	elif not GameState.is_multiplayer:
 		get_tree().reload_current_scene()
@@ -841,36 +1154,62 @@ func _refresh_hand() -> void:
 	if not hand_container or GameState.players.is_empty():
 		return
 	for child in hand_container.get_children():
+		hand_container.remove_child(child)
 		child.queue_free()
-	var hand   : Array[CardData] = GameState.get_my_hand()
-	var sorted : Array[CardData] = hand.duplicate()
-	# Sort by suit (alternating black / red) then rank; jokers at the end
-	var suit_order : Dictionary = {
-		CardData.Suit.SPADES: 0, CardData.Suit.HEARTS: 1,
-		CardData.Suit.CLUBS: 2, CardData.Suit.DIAMONDS: 3, CardData.Suit.JOKER: 4,
-	}
-	sorted.sort_custom(func(a: CardData, b: CardData) -> bool:
-		var sa : int = suit_order.get(a.suit, 4)
-		var sb : int = suit_order.get(b.suit, 4)
-		if sa != sb:
-			return sa < sb
-		return a.rank_value < b.rank_value
-	)
+	var hand : Array[CardData] = GameState.get_my_hand()
+	var by_id := {}
+	for c in hand:
+		by_id[c.unique_id] = c
+
+	# Keep the player's own order; new cards go on the right
+	if _hand_order.is_empty():
+		_hand_order = _sorted_ids(hand, "suit")
+	else:
+		_hand_order = _hand_order.filter(func(uid): return by_id.has(uid))
+		for c in hand:
+			if not _hand_order.has(c.unique_id):
+				_hand_order.append(c.unique_id)
+
 	var roles := _show_roles()
-	for card in sorted:
-		var v := CardView.make(card, Vector2(70, 128))
-		v.name = card.unique_id
-		v.headroom = 24
+	var size : Vector2 = _L.get("hand_card", Vector2(76, 136))
+	for uid in _hand_order:
+		var card : CardData = by_id[uid]
+		var v := CardView.make(card, size)
+		v.name = uid
+		v.headroom = _L.get("head", 24.0)
 		v.interactive = true
+		v.draggable = true
+		v.on_drop = _on_card_dropped_on_card
 		v.show_role = roles
-		v.selected = _selected_card_ids.has(card.unique_id)
+		v.selected = _selected_card_ids.has(uid)
 		var tip := card.display_name()
 		if roles and card.role != CardData.Role.NORMAL:
 			tip += "  —  " + card.role_label()
 		v.tooltip_text = tip
-		v.pressed.connect(_on_card_pressed.bind(card.unique_id))
+		v.pressed.connect(_on_card_pressed.bind(uid))
 		hand_container.add_child(v)
+		if uid == _last_drawn_id:
+			# Briefly highlight the card you just drew
+			v.modulate = Color(1.25, 1.1, 0.6)
+			v.create_tween().tween_property(v, "modulate", Color.WHITE, 1.2)
+	_last_drawn_id = ""
+	_fit_hand_spacing()
 	_update_hand_label()
+
+
+# Overlap cards just enough to fit the screen width
+func _fit_hand_spacing() -> void:
+	var n : int = hand_container.get_child_count()
+	var w : float = (_L.get("hand_card", Vector2(76, 136)) as Vector2).x
+	var avail : float = $UI/HandArea.size.x - 8
+	if avail <= 50:
+		avail = get_viewport().get_visible_rect().size.x - 40
+	var step : float = w + 4
+	if n > 1:
+		step = minf(w + 4, (avail - w) / (n - 1))
+	step = maxf(step, w * 0.3)
+	_hand_step = step
+	hand_container.add_theme_constant_override("separation", int(step - w))
 
 func _update_hand_label() -> void:
 	if not hand_label:
@@ -927,18 +1266,20 @@ func _update_top_bar() -> void:
 func _update_deck_display() -> void:
 	var slot : Control = $UI/TableCenter/PilesRow/DeckPile/DeckSlot
 	for c in slot.get_children():
-		c.queue_free()
+		if c.name != "Glow":
+			c.queue_free()
+	var ps := _pile_size()
 	var n : int = DeckManager.deck_count()
 	if n <= 0:
 		slot.add_child(_empty_slot())
 		return
 	var layers : int = clampi(n / 25 + 1, 1, 4)
 	for i in layers:
-		var back := CardView.make(null, Vector2(88, 124), false)
+		var back := CardView.make(null, ps, false)
 		back.position = Vector2(i * 1.5, -i * 2.5)
 		slot.add_child(back)
 	var cnt := UIKit.pill("%d" % n, Color(0, 0, 0, 0.7), UIKit.GOLD, 13)
-	cnt.position = Vector2(56, 98)
+	cnt.position = ps - Vector2(34, 26)
 	slot.add_child(cnt)
 	if deck_count and not GameState.players.is_empty():
 		deck_count.text = "%s mode  ·  %d in deck" % [GameConfig.mode_name(), n]
@@ -946,13 +1287,13 @@ func _update_deck_display() -> void:
 func _update_discard_display() -> void:
 	var slot : Control = $UI/TableCenter/PilesRow/DiscardPile/DiscardSlot
 	for c in slot.get_children():
-		c.queue_free()
+		if c.name != "Glow":
+			c.queue_free()
 	var top : CardData = GameState.top_discard()
 	if top:
-		var v := CardView.make(top, Vector2(88, 124))
+		var v := CardView.make(top, _pile_size())
 		v.show_role = _show_roles()
 		v.dimmed = not GameState.discard_live
-		v.tooltip_text = top.display_name()
 		slot.add_child(v)
 		discard_label.text = "" if GameState.discard_live else "dead — draw from the deck"
 	else:
@@ -960,6 +1301,8 @@ func _update_discard_display() -> void:
 		discard_label.text = "empty"
 
 func _update_action_buttons() -> void:
+	if GameState.players.is_empty():
+		return
 	var my_turn    : bool       = GameState.is_my_turn()
 	var play_phase : bool       = GameState.phase == GameState.Phase.PLAY
 	var draw_phase : bool       = GameState.phase == GameState.Phase.DRAW
@@ -974,6 +1317,28 @@ func _update_action_buttons() -> void:
 		btn_open_sets.disabled = not (my_turn and (play_phase or draw_phase) and not player.has_opened)
 	if btn_finish:
 		btn_finish.disabled = not (my_turn and play_phase and player.has_opened and player.has_seen_tiplu)
+
+	# Light up what you can tap / drop on right now
+	var rows := $UI/TableCenter/PilesRow
+	var can_draw : bool = my_turn and draw_phase
+	var can_pick : bool = can_draw and GameState.discard_live and GameState.top_discard() != null
+	var can_throw : bool = my_turn and play_phase
+	if _felt and _felt.material:
+		var target_glow : float = 1.0 if (can_throw and _dragging) else 0.0
+		var mat : ShaderMaterial = _felt.material
+		var cur : Variant = mat.get_shader_parameter("drop_glow")
+		create_tween().tween_method(func(v: float): mat.set_shader_parameter("drop_glow", v),
+			0.0 if cur == null else float(cur), target_glow, 0.15)
+	_set_glow(rows.get_node("DeckPile/DeckSlot"), can_draw)
+	_set_glow(rows.get_node("DiscardPile/DiscardSlot"), can_pick)
+	(rows.get_node("DeckPile/DeckPileLabel") as Label).text = "TAP TO DRAW" if can_draw else "DECK"
+	var disc_lbl : Label = rows.get_node("DiscardPile/DiscardPileLabel")
+	if can_throw:
+		disc_lbl.text = "DROP ON THE TABLE" if _dragging else "DRAG A CARD HERE"
+	elif can_pick:
+		disc_lbl.text = "TAP TO PICK UP"
+	else:
+		disc_lbl.text = "DISCARD"
 
 func _refresh_opponents() -> void:
 	if not opponents_area:
@@ -998,6 +1363,7 @@ func _make_opponent_panel(player_index: int) -> PanelContainer:
 		sb.shadow_color = Color(UIKit.GOLD.r, UIKit.GOLD.g, UIKit.GOLD.b, 0.45)
 		sb.shadow_size = 14
 	panel.add_theme_stylebox_override("panel", sb)
+	panel.set_drag_forwarding(Callable(), _can_drop_on_table, _drop_on_table)
 
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 12)
@@ -1051,12 +1417,25 @@ func _make_opponent_panel(player_index: int) -> PanelContainer:
 	for d in p.dublees:   shown_sets.append(_set_text(d))
 	if not shown_sets.is_empty():
 		var sets_lbl := UIKit.label("  ".join(shown_sets), 11, Color(1, 1, 1, 0.8))
+		sets_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+		sets_lbl.clip_text = true
+		sets_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		sets_lbl.custom_minimum_size = Vector2(160, 0)
+		sets_lbl.tooltip_text = sets_lbl.text
+		sets_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
 		vb.add_child(sets_lbl)
 
 	hb.add_child(vb)
 	panel.add_child(hb)
+	_let_drops_through(panel)
 	return panel
+
+# Children of a seat shouldn't swallow a dropped card — let it reach the seat
+func _let_drops_through(node: Node) -> void:
+	for c in node.get_children():
+		if c is Control and (c as Control).mouse_filter == Control.MOUSE_FILTER_STOP:
+			(c as Control).mouse_filter = Control.MOUSE_FILTER_PASS
+		_let_drops_through(c)
 
 # Round avatar with the player's initial, coloured from their name
 const AVATAR_HUES : Array[float] = [0.58, 0.02, 0.78, 0.12, 0.45]
@@ -1104,10 +1483,8 @@ func _refresh_floor_sets() -> void:
 	container.name = "FloorSets"
 	container.theme = UIKit.theme()
 	container.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	container.anchor_left   = 0.03
-	container.anchor_right  = 0.97
-	container.anchor_top    = 0.565
-	container.anchor_bottom = 0.65
+	_place(container, 0, 1, 1, 1, _L.get("inset_l", 0.0) + 20, _L.get("floor_top", -330.0),
+		-_L.get("inset_r", 0.0) - 20, _L.get("floor_bottom", -260.0))
 	container.alignment = FlowContainer.ALIGNMENT_CENTER
 	container.add_theme_constant_override("h_separation", 16)
 	container.add_theme_constant_override("v_separation", 4)

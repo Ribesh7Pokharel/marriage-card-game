@@ -62,21 +62,25 @@ func _ready() -> void:
 	_name_edit.max_length = 16
 	_connect_box.add_child(_name_edit)
 
-	var host_btn := UIKit.button("Host a game", 19)
-	host_btn.custom_minimum_size.y = 50
-	host_btn.pressed.connect(_on_host)
-	_connect_box.add_child(host_btn)
-
-	var or_lbl := UIKit.label("— or join a friend —", 13, UIKit.MINT)
-	or_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_connect_box.add_child(or_lbl)
+	_connect_box.add_child(UIKit.label("Table address", 14, UIKit.MINT))
 	_ip_edit = LineEdit.new()
-	_ip_edit.placeholder_text = "Host's IP address, e.g. 192.168.1.20"
+	_ip_edit.placeholder_text = "Link from your friend, or a host's IP (e.g. 192.168.1.20)"
+	_ip_edit.text = _address_from_page_link()
 	_connect_box.add_child(_ip_edit)
-	var join_btn := UIKit.button("Join", 19)
+	var join_btn := UIKit.button("Join table", 19)
 	join_btn.custom_minimum_size.y = 50
 	join_btn.pressed.connect(_on_join)
 	_connect_box.add_child(join_btn)
+
+	# Browsers can't host; the desktop / Android app can (same Wi-Fi)
+	if NetworkManager.can_host_here():
+		var or_lbl := UIKit.label("— or host a table on this device (same Wi-Fi) —", 13, UIKit.MINT)
+		or_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_connect_box.add_child(or_lbl)
+		var host_btn := UIKit.button("Host a table", 17)
+		host_btn.custom_minimum_size.y = 46
+		host_btn.pressed.connect(_on_host)
+		_connect_box.add_child(host_btn)
 
 	# ── LOBBY VIEW ──
 	_lobby_box = VBoxContainer.new()
@@ -177,7 +181,7 @@ func _on_host() -> void:
 func _on_join() -> void:
 	_set_error("")
 	if _ip_edit.text.strip_edges() == "":
-		_set_error("Type the host's IP address first.")
+		_set_error("Type the table address first (from your friend's link, or the host's IP).")
 		return
 	var err := NetworkManager.join_game(_ip_edit.text, _name_edit.text)
 	if err != "":
@@ -230,12 +234,31 @@ func _refresh() -> void:
 		var ips := NetworkManager.local_ips()
 		_info_label.text = "You are hosting. Friends join with:  %s   (port %d)" % [
 			", ".join(ips) if not ips.is_empty() else "your IP", NetworkManager.DEFAULT_PORT]
+	elif NetworkManager.can_manage():
+		_info_label.text = "You're the table leader — pick the settings and start when everyone's in."
+	else:
+		_info_label.text = "Connected! Waiting for %s to start the game..." % _leader_name()
+	if NetworkManager.can_manage():
 		_host_tools.show()
 		_seat_spin.set_value_no_signal(NetworkManager.seat_count)
 		_seat_spin.min_value = max(GameConfig.MIN_PLAYERS, NetworkManager.lobby.size())
+		_mode_opt.select(GameConfig.mode_index())
+		_rate_spin.set_value_no_signal(GameConfig.rate_per_point)
 	else:
-		_info_label.text = "Connected! Waiting for the host to start the game..."
 		_host_tools.hide()
+
+
+func _leader_name() -> String:
+	var l : Dictionary = NetworkManager.lobby.get(NetworkManager.leader_id, {})
+	return l.get("name", "the leader")
+
+
+# In the browser, a shared link looks like  …/index.html?server=my-table.trycloudflare.com
+func _address_from_page_link() -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var v : Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('server') || ''", true)
+	return str(v) if v != null else ""
 
 
 func _set_error(msg: String) -> void:

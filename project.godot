@@ -27,15 +27,19 @@ DeckManager="*res://scripts/core/DeckManager.gd"
 MeldValidator="*res://scripts/core/MeldValidator.gd"
 GameState="*res://scripts/core/GameState.gd"
 NetworkManager="*res://scripts/network/NetworkManager.gd"
+ScreenGuard="*res://scripts/ui/ScreenGuard.gd"
 
 [display]
 
-window/size/viewport_width=1440
-window/size/viewport_height=900
+window/size/viewport_width=1280
+window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/handheld/orientation=4
 
 [rendering]
+
+textures/vram_compression/import_etc2_astc=true
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"

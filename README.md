@@ -186,8 +186,11 @@ Then run `tools/build_all.sh` (the apps now join that server by default too).
    *SharedArrayBuffer support* off (not needed).
 4. Save — your link is `https://<you>.itch.io/<game>`. Share that.
 
-> One table per server for now: if a game is already running, others wait
-> until it ends. Rooms/table codes can be added later.
+**Tables (rooms):** many groups can play at once. In Play Online, leave the
+code empty and press **Start a new table** to get a 4-letter code (e.g. `K7QM`),
+then **Copy invite** and send it. Friends type the code and press **Join table**.
+Each table has its own players, settings, game and CPUs, and closes itself when
+everyone leaves (up to 60 tables per server).
 
 ### Same Wi-Fi with the apps (no tunnel needed)
 Install the Android APK (allow "install unknown apps") or the Mac/Windows app.

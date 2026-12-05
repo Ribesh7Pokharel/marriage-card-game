@@ -22,6 +22,12 @@ var _mode_opt    : OptionButton
 var _rate_spin   : SpinBox
 var _start_btn   : Button
 var _settings_lbl: Label
+var _code_edit   : LineEdit
+var _join_btn    : Button
+var _code_box    : HBoxContainer
+var _code_label  : Label
+var _back_btn    : Button
+var _subtitle    : Label
 
 
 func _ready() -> void:
@@ -36,7 +42,8 @@ func _ready() -> void:
 	outer.add_theme_constant_override("separation", 18)
 	center.add_child(outer)
 	outer.add_child(UIKit.title("Play Online", 56))
-	var sub := UIKit.label("Host a table for your friends, or join theirs", 15, UIKit.MINT)
+	var sub := UIKit.label("Start a table and share its code, or join a friend's table", 15, UIKit.MINT)
+	_subtitle = sub
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	outer.add_child(sub)
 	var card := PanelContainer.new()
@@ -62,17 +69,30 @@ func _ready() -> void:
 	_name_edit.max_length = 16
 	_connect_box.add_child(_name_edit)
 
-	_connect_box.add_child(UIKit.label("Table address", 14, UIKit.MINT))
+	_connect_box.add_child(UIKit.label("Table code  (leave empty to start a new table)", 14, UIKit.MINT))
+	_code_edit = LineEdit.new()
+	_code_edit.placeholder_text = "e.g. K7QM — ask the friend who started the table"
+	_code_edit.max_length = NetworkManager.CODE_LENGTH
+	_code_edit.text = NetworkManager.clean_code(_param_from_page_link("room"))
+	_code_edit.text_changed.connect(func(_t): _update_join_button())
+	_connect_box.add_child(_code_edit)
+
+	_join_btn = UIKit.button("", 19)
+	_join_btn.custom_minimum_size.y = 50
+	_join_btn.pressed.connect(_on_join)
+	_connect_box.add_child(_join_btn)
+
+	# Server address — pre-filled; only needed for your own server / same Wi-Fi
+	var addr_lbl := UIKit.label("Server", 12, Color(1, 1, 1, 0.55))
+	_connect_box.add_child(addr_lbl)
 	_ip_edit = LineEdit.new()
-	_ip_edit.placeholder_text = "Link from your friend, or a host's IP (e.g. 192.168.1.20)"
-	_ip_edit.text = _address_from_page_link()
+	_ip_edit.placeholder_text = "Server address, or a host's IP on your Wi-Fi (e.g. 192.168.1.20)"
+	_ip_edit.text = _param_from_page_link("server")
 	if _ip_edit.text == "":
 		_ip_edit.text = GameConfig.DEFAULT_SERVER
+	_ip_edit.add_theme_font_size_override("font_size", 13)
 	_connect_box.add_child(_ip_edit)
-	var join_btn := UIKit.button("Join table", 19)
-	join_btn.custom_minimum_size.y = 50
-	join_btn.pressed.connect(_on_join)
-	_connect_box.add_child(join_btn)
+	_update_join_button()
 
 	# Browsers can't host; the desktop / Android app can (same Wi-Fi)
 	if NetworkManager.can_host_here():
@@ -89,6 +109,26 @@ func _ready() -> void:
 	_lobby_box.add_theme_constant_override("separation", 10)
 	_lobby_box.hide()
 	vb.add_child(_lobby_box)
+
+	# Big table code + copy-invite button
+	_code_box = HBoxContainer.new()
+	_code_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_code_box.add_theme_constant_override("separation", 14)
+	var code_cap := UIKit.label("TABLE CODE", 13, UIKit.MINT)
+	code_cap.autowrap_mode = TextServer.AUTOWRAP_OFF
+	code_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_code_box.add_child(code_cap)
+	_code_label = UIKit.title("", 40)
+	_code_box.add_child(_code_label)
+	var copy_btn := UIKit.button("Copy invite", 14)
+	copy_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	copy_btn.pressed.connect(func():
+		DisplayServer.clipboard_set(NetworkManager.invite_text())
+		copy_btn.text = "Copied!"
+		get_tree().create_timer(1.5).timeout.connect(func(): copy_btn.text = "Copy invite"))
+	_code_box.add_child(copy_btn)
+	_code_box.hide()
+	_lobby_box.add_child(_code_box)
 
 	_info_label = UIKit.label("", 15, UIKit.MINT)
 	_info_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -133,11 +173,11 @@ func _ready() -> void:
 	leave_btn.pressed.connect(_on_leave)
 	_lobby_box.add_child(leave_btn)
 
-	var back := UIKit.button("←  Back to menu", 16)
-	back.custom_minimum_size = Vector2(220, 0)
-	back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	back.pressed.connect(_on_back)
-	outer.add_child(back)
+	_back_btn = UIKit.button("←  Back to menu", 16)
+	_back_btn.custom_minimum_size = Vector2(220, 0)
+	_back_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_back_btn.pressed.connect(_on_back)
+	outer.add_child(_back_btn)
 
 	NetworkManager.lobby_changed.connect(_refresh)
 	NetworkManager.joined_lobby.connect(_refresh)
@@ -186,27 +226,39 @@ func _on_join() -> void:
 	if _ip_edit.text.strip_edges() == "":
 		_set_error("Type the table address first (from your friend's link, or the host's IP).")
 		return
-	var err := NetworkManager.join_game(_ip_edit.text, _name_edit.text)
+	var code := NetworkManager.clean_code(_code_edit.text)
+	var err := NetworkManager.join_game(_ip_edit.text, _name_edit.text, code)
 	if err != "":
 		_set_error(err)
 		return
-	_connect_box.hide()
-	_lobby_box.show()
+	_show_lobby_view(true)
 	_host_tools.hide()
+	_code_box.hide()
 	_seats_list.get_parent().hide()
-	_info_label.text = "Connecting to %s..." % _ip_edit.text
+	_info_label.text = ("Joining table %s..." % code) if code != "" else "Starting a new table..."
+
+
+# In the lobby, Leave replaces Back (and saves room on phone screens)
+func _show_lobby_view(on: bool) -> void:
+	_connect_box.visible = not on
+	_lobby_box.visible = on
+	_back_btn.visible = not on
+	_subtitle.visible = not on
+
+
+func _update_join_button() -> void:
+	var code := NetworkManager.clean_code(_code_edit.text)
+	_join_btn.text = ("Join table %s" % code) if code != "" else "Start a new table"
 
 
 func _on_failed(reason: String) -> void:
 	_set_error(reason)
-	_connect_box.show()
-	_lobby_box.hide()
+	_show_lobby_view(false)
 
 
 func _on_leave() -> void:
 	NetworkManager.leave()
-	_connect_box.show()
-	_lobby_box.hide()
+	_show_lobby_view(false)
 
 
 func _on_back() -> void:
@@ -217,8 +269,7 @@ func _on_back() -> void:
 func _refresh() -> void:
 	if not NetworkManager.is_online():
 		return
-	_connect_box.hide()
-	_lobby_box.show()
+	_show_lobby_view(true)
 	_seats_list.get_parent().show()
 
 	for c in _seats_list.get_children():
@@ -233,12 +284,16 @@ func _refresh() -> void:
 		_seats_list.add_child(l)
 
 	_settings_lbl.text = GameConfig.settings_summary()
+	# Show the code to share (a same-Wi-Fi host table doesn't need one)
+	var show_code : bool = NetworkManager.table_code != "" and NetworkManager.table_code != NetworkManager.HOME_CODE
+	_code_box.visible = show_code
+	_code_label.text = NetworkManager.table_code
 	if NetworkManager.is_host():
 		var ips := NetworkManager.local_ips()
 		_info_label.text = "You are hosting. Friends join with:  %s   (port %d)" % [
 			", ".join(ips) if not ips.is_empty() else "your IP", NetworkManager.DEFAULT_PORT]
 	elif NetworkManager.can_manage():
-		_info_label.text = "You're the table leader — pick the settings and start when everyone's in."
+		_info_label.text = "Share the code with your friends. You're the table leader — pick the settings and start when everyone's in."
 	else:
 		_info_label.text = "Connected! Waiting for %s to start the game..." % _leader_name()
 	if NetworkManager.can_manage():
@@ -256,11 +311,11 @@ func _leader_name() -> String:
 	return l.get("name", "the leader")
 
 
-# In the browser, a shared link looks like  …/index.html?server=my-table.trycloudflare.com
-func _address_from_page_link() -> String:
+# In the browser, a shared link looks like  …/index.html?server=…&room=K7QM
+func _param_from_page_link(key: String) -> String:
 	if not OS.has_feature("web"):
 		return ""
-	var v : Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('server') || ''", true)
+	var v : Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('%s') || ''" % key, true)
 	return str(v) if v != null else ""
 
 

@@ -18,7 +18,7 @@ func _text() -> String:
 	t += "[b][color=#f5a623]Starting a game[/color][/b]\n"
 	t += "• [b]Offline:[/b] pick 2–5 players on the main menu. You play against CPUs.\n"
 	t += "• [b]Settings[/b] on the main menu: CPU difficulty, game mode (Normal / Murder / Kidnap), and money per point.\n"
-	t += "• [b]Online:[/b] press Play Online. One friend presses [b]Host[/b], everyone else types the host's IP and presses [b]Join[/b]. Empty seats are filled by CPUs. The host picks the settings and presses Start.\n\n"
+	t += "• [b]Online:[/b] press Play Online — start a table and share its code, or join a friend's table with their code.\n\n"
 
 	t += "[b][color=#f5a623]Your cards[/color][/b]\n"
 	t += "• [b]Tap[/b] a card to select it (it lifts up with a gold glow). Tap again to unselect.\n"
@@ -43,8 +43,9 @@ func _text() -> String:
 	t += "• The score sheet shows every player's Maal item by item, the Maal balance, the game bonus and the final amount to pay or receive — with the maths written out, so nobody has to argue.\n\n"
 
 	t += "[b][color=#f5a623]Playing online with friends[/color][/b]\n"
-	t += "• [b]From a link:[/b] open the link your friend sent (it works in any phone or computer browser), type your name and press [b]Join table[/b].\n"
-	t += "• The first person to join is the [b]table leader[/b]: they choose the seats and settings and press [b]Start Game[/b]. Empty seats are played by CPUs.\n"
+	t += "• [b]Start a table:[/b] Play Online → type your name, leave the table code empty and press [b]Start a new table[/b]. You get a 4-letter code like [b]K7QM[/b] — press [b]Copy invite[/b] and send it to your friends.\n"
+	t += "• [b]Join a friend:[/b] Play Online → type your name and their code, then press [b]Join table[/b]. Many groups can play at the same time, each at their own table.\n"
+	t += "• The person who starts the table is its [b]leader[/b]: they choose the seats and settings and press [b]Start Game[/b]. Empty seats are played by CPUs.\n"
 	t += "• [b]Same Wi-Fi with the app:[/b] one person presses [b]Host a table[/b] in the Android, Mac or Windows app; others type the address shown in their lobby.\n"
 	t += "• If someone disconnects, a CPU takes over their seat so the game can finish.\n"
 	return t

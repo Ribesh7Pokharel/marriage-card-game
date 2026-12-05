@@ -18,10 +18,16 @@ var _seen_discards  : Array[CardData] = []
 var _last_discard_face : String = ""  # Never take back what we just threw
 
 
+# A server table passes its own game and difficulty before adding the CPU
+var game_state_node  : Node = null
+var difficulty_given : bool = false
+
+
 func _ready() -> void:
-	_game_state     = get_node("/root/GameState")
+	_game_state     = game_state_node if game_state_node else get_node("/root/GameState")
 	_meld_validator = get_node("/root/MeldValidator")
-	difficulty      = GameConfig.cpu_difficulty as Difficulty
+	if not difficulty_given:
+		difficulty  = GameConfig.cpu_difficulty as Difficulty
 
 	_think_timer          = Timer.new()
 	_think_timer.one_shot = true

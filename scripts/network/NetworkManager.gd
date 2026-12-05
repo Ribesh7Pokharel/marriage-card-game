@@ -5,30 +5,36 @@ extends Node
 #  Online play over WebSockets — works in the browser
 #  (phones included), the Android app and desktop.
 #
-#  Two ways to run a table:
-#  • Dedicated server: a headless copy of the game runs on a
-#    computer (tools/host_online.sh starts it and makes a
-#    shareable link). Nobody "hosts" — the first player to
-#    join is the table LEADER who picks settings and starts.
-#  • Player host (desktop / Android app only — browsers can't
-#    host): one friend presses Host, others join by IP.
+#  TABLES (rooms): a dedicated server can run many tables at
+#  once. Each has a short code like "K7QM", its own players,
+#  settings, game and CPUs. Join with a code to sit at a
+#  friend's table, or leave the code empty to start a new one.
+#  The first player at a table is its LEADER (settings + Start).
 #
-#  The server/host runs the real game (GameState). Players only
-#  send actions; the host checks every rule and sends each player
+#  Two ways to run tables:
+#  • Dedicated server (Render / tools/host_online.sh): headless,
+#    no player of its own, any number of tables.
+#  • Player host (desktop / Android app, same Wi-Fi): one table
+#    hosted by that player; friends join by IP (no code needed).
+#
+#  The host side runs the real game and is the referee: players
+#  only send actions, it checks every rule and sends each player
 #  a snapshot of only what they are allowed to see.
 # ═══════════════════════════════════════════════════════
 
 signal lobby_changed
 signal connection_failed(reason: String)
 signal joined_lobby
-signal server_begin     # Dedicated server: start a new game now
-signal server_reset     # Dedicated server: everyone left mid-game
 signal connect_progress(message: String)   # "Waking the server up…" while retrying
 
 const DEFAULT_PORT : int = 7777
 const GAME_SCENE   : String = "res://scenes/screens/GameScene.tscn"
 const MENU_SCENE   : String = "res://scenes/screens/MainMenu.tscn"
 const BUFFER_SIZE  : int = 1 << 20   # 1 MB — snapshots are small, but be generous
+const MAX_TABLES   : int = 60         # Safety limit for a small free server
+const CODE_CHARS   : String = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # No 0/O, 1/I/L
+const CODE_LENGTH  : int = 4
+const HOME_CODE    : String = "HOME"  # The single table of a player host
 
 # Actions a client is allowed to ask the host to perform
 const ALLOWED_ACTIONS : Array[String] = [
@@ -38,19 +44,39 @@ const ALLOWED_ACTIONS : Array[String] = [
 	"declare_finish_dublee",
 ]
 
+# ── One table on the host side ──────────────────────────
+class Table:
+	var code       : String = ""
+	var gs         : Node = null      # This table's GameState
+	var holder     : Node = null      # Owns gs / deck / CPUs (dedicated server only)
+	var cpus       : Array = []
+	var lobby      : Dictionary = {}  # peer_id -> {name, seat}
+	var seat_count : int = 4
+	var leader_id  : int = 0
+	var in_game    : bool = false
+	var config     : Dictionary = {}  # {game_mode, rate_per_point, cpu_difficulty}
+	var queued     : bool = false     # A snapshot broadcast is pending
+	var conns      : Array = []       # [signal, callable] to undo on close
+
+
+# ── What THIS player sees (their own table) ─────────────
 var my_name    : String = "Player"
 var seat_count : int    = 4
 var in_game    : bool   = false
-var dedicated  : bool   = false   # This process is a headless server with no player
-var leader_id  : int    = 0       # Dedicated tables: the player who controls settings / start
+var dedicated  : bool   = false   # Is the table on a dedicated server?
+var leader_id  : int    = 0
+var table_code : String = ""
 var last_error : String = ""      # Shown on the main menu after a disconnect
 var server_port: int    = DEFAULT_PORT
+var lobby      : Dictionary = {}  # peer_id -> {name, seat} at my table
+var server_address : String = ""  # What the player typed (for invite links)
 
-# peer_id -> { "name": String, "seat": int }
-var lobby : Dictionary = {}
+# ── Host side ───────────────────────────────────────────
+var is_dedicated_server : bool = false
+var tables     : Dictionary = {}  # code -> Table
+var peer_table : Dictionary = {}  # peer_id -> code
 
 var _peer : WebSocketMultiplayerPeer = null
-var _broadcast_queued : bool = false
 
 # Free hosting (e.g. Render) puts the server to sleep when nobody plays;
 # the first connection wakes it, which can take about a minute. Retry
@@ -58,29 +84,17 @@ var _broadcast_queued : bool = false
 const MAX_CONNECT_ATTEMPTS : int = 8
 const HANDSHAKE_TIMEOUT    : float = 15.0
 var _join_url      : String = ""
+var _join_code     : String = ""
 var _join_attempts : int    = 0
 
 
 func _ready() -> void:
+	randomize()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
-
-	# Host: any change to the game → send fresh snapshots
-	GameState.game_started.connect(_queue_broadcast)
-	GameState.turn_changed.connect(_queue_broadcast.unbind(1))
-	GameState.phase_changed.connect(_queue_broadcast.unbind(1))
-	GameState.card_discarded.connect(_queue_broadcast.unbind(2))
-	GameState.tunnela_declared.connect(_queue_broadcast.unbind(2))
-	GameState.player_opened.connect(_queue_broadcast.unbind(2))
-	GameState.tiplu_revealed_to_player.connect(_queue_broadcast.unbind(2))
-	GameState.cut_initiated.connect(_queue_broadcast.unbind(1))
-	GameState.game_won.connect(_queue_broadcast.unbind(2))
-	GameState.seat_became_cpu.connect(_queue_broadcast.unbind(1))
-	GameState.card_drawn.connect(_on_card_drawn)
-	GameState.status_message.connect(_on_status_message)
 
 	# `godot --headless -- --server [--port 7777]` runs a dedicated server
 	var args := OS.get_cmdline_user_args()
@@ -108,7 +122,7 @@ func my_peer_id() -> int:
 
 # Can this player change settings / start the game?
 func can_manage() -> bool:
-	if is_host() and not dedicated:
+	if is_host() and not is_dedicated_server:
 		return true
 	# Only once we're really in the lobby (while connecting, both ids are 0)
 	return is_client() and leader_id != 0 and lobby.has(my_peer_id()) and leader_id == my_peer_id()
@@ -126,11 +140,11 @@ func _new_peer() -> WebSocketMultiplayerPeer:
 	return p
 
 
-# A player hosts from their own app (desktop / Android)
+# A player hosts one table from their own app (desktop / Android)
 func host_game(player_name: String, port: int = DEFAULT_PORT) -> String:
 	leave()
 	if not can_host_here():
-		return "Browsers can't host — join a server link instead."
+		return "Browsers can't host — join a table instead."
 	my_name = _clean_name(player_name)
 	_peer = _new_peer()
 	var err := _peer.create_server(port)
@@ -138,10 +152,17 @@ func host_game(player_name: String, port: int = DEFAULT_PORT) -> String:
 		_peer = null
 		return "Could not host on port %d (is another game already running?)" % port
 	multiplayer.multiplayer_peer = _peer
-	dedicated = false
-	lobby = { 1: { "name": my_name, "seat": 0 } }
-	in_game = false
-	lobby_changed.emit()
+	is_dedicated_server = false
+	var t := Table.new()
+	t.code = HOME_CODE
+	t.gs = GameState                  # The host plays on the normal game screen
+	t.config = GameConfig.to_dict()
+	t.lobby = { 1: { "name": my_name, "seat": 0 } }
+	t.leader_id = 1
+	tables[t.code] = t
+	peer_table[1] = t.code
+	_hook_table(t)
+	_send_lobby(t)
 	return ""
 
 
@@ -154,10 +175,8 @@ func _start_dedicated_server() -> void:
 		get_tree().quit(1)
 		return
 	multiplayer.multiplayer_peer = _peer
-	dedicated = true
-	lobby = {}
-	in_game = false
-	# Swap the menu for the server brain
+	is_dedicated_server = true
+	# Swap the menu for a quiet server node
 	var server := load("res://scripts/network/ServerMain.gd").new() as Node
 	server.name = "ServerMain"
 	get_tree().root.add_child(server)
@@ -165,18 +184,21 @@ func _start_dedicated_server() -> void:
 	get_tree().current_scene = server
 	if old:
 		old.queue_free()
-	print("[Server] Marriage server listening on port %d (WebSocket)" % server_port)
+	print("[Server] Marriage server listening on port %d (WebSocket, multi-table)" % server_port)
 
 
-# address: "192.168.1.20", "192.168.1.20:7777", "my-table.trycloudflare.com",
-#          or a full ws:// / wss:// URL
-func join_game(address: String, player_name: String, port: int = DEFAULT_PORT) -> String:
+# address: "192.168.1.20", "192.168.1.20:7777", "my-table.onrender.com",
+#          or a full ws:// / wss:// URL.
+# code:    a friend's table code, or "" to start a new table.
+func join_game(address: String, player_name: String, code: String = "", port: int = DEFAULT_PORT) -> String:
 	leave()
 	my_name = _clean_name(player_name)
 	var url := server_url(address, port)
 	if url == "":
 		return "Type the server address first."
+	server_address = address.strip_edges()
 	_join_url = url
+	_join_code = clean_code(code)
 	_join_attempts = 0
 	return _try_connect()
 
@@ -191,6 +213,14 @@ func _try_connect() -> String:
 		return "Could not connect to %s" % _join_url
 	multiplayer.multiplayer_peer = _peer
 	return ""
+
+
+static func clean_code(code: String) -> String:
+	var out := ""
+	for ch in code.strip_edges().to_upper():
+		if CODE_CHARS.contains(ch):
+			out += ch
+	return out
 
 
 static func server_url(address: String, port: int = DEFAULT_PORT) -> String:
@@ -208,12 +238,16 @@ static func server_url(address: String, port: int = DEFAULT_PORT) -> String:
 	var is_ip := host.split(".").size() == 4 and host.replace(".", "").is_valid_int()
 	if is_ip or host == "localhost":
 		return "ws://%s" % a if a.contains(":") else "ws://%s:%d" % [a, port]
-	# A domain name (e.g. a tunnel link) → secure WebSocket
+	# A domain name (e.g. a hosted server) → secure WebSocket
 	return "wss://" + a.trim_suffix("/")
 
 
 func leave(reason: String = "") -> void:
 	_join_url = ""
+	for code in tables.keys():
+		_close_table(tables[code])
+	tables.clear()
+	peer_table.clear()
 	if _peer:
 		_peer.close()
 	_peer = null
@@ -221,7 +255,7 @@ func leave(reason: String = "") -> void:
 	lobby.clear()
 	in_game = false
 	leader_id = 0
-	_broadcast_queued = false
+	table_code = ""
 	GameState.is_multiplayer = false
 	if reason != "":
 		last_error = reason
@@ -242,7 +276,7 @@ func _clean_name(n: String) -> String:
 
 # ── CONNECTION EVENTS ───────────────────────────────────
 func _on_connected_to_server() -> void:
-	_register.rpc_id(1, my_name)
+	_register.rpc_id(1, my_name, _join_code)
 
 
 func _on_connection_failed() -> void:
@@ -261,7 +295,7 @@ func _on_connection_failed() -> void:
 				connection_failed.emit(err)
 		return
 	leave()
-	connection_failed.emit("Could not reach the table. Check the address and that the server is running.")
+	connection_failed.emit("Could not reach the server. Check the address and that the server is running.")
 
 
 func _on_server_disconnected() -> void:
@@ -278,75 +312,173 @@ func _on_peer_connected(_id: int) -> void:
 
 
 func _on_peer_disconnected(id: int) -> void:
-	if not is_host() or not lobby.has(id):
+	if not is_host() or not peer_table.has(id):
 		return
-	var seat : int = lobby[id]["seat"]
-	lobby.erase(id)
-	if dedicated:
-		print("[Server] %d left (%d players remain)" % [id, lobby.size()])
-	if in_game:
-		if dedicated and lobby.is_empty():
-			# Everybody left — reset so a new table can start
-			in_game = false
-			server_reset.emit()
-		else:
-			GameState.convert_seat_to_cpu(seat)
-			_pick_leader()
-			_send_lobby()
+	var t : Table = tables.get(peer_table[id])
+	peer_table.erase(id)
+	if t == null or not t.lobby.has(id):
+		return
+	var seat : int = t.lobby[id]["seat"]
+	var who : String = t.lobby[id]["name"]
+	t.lobby.erase(id)
+	if is_dedicated_server:
+		print("[Server] %s left table %s (%d left there, %d tables)" % [who, t.code, t.lobby.size(), tables.size()])
+		if t.lobby.is_empty():
+			_close_table(t)
+			tables.erase(t.code)
+			return
+	if t.in_game:
+		t.gs.convert_seat_to_cpu(seat)
+		_pick_leader(t)
+		_send_lobby(t)
 	else:
-		_repack_seats()
-		_send_lobby()
+		_repack_seats(t)
+		_send_lobby(t)
 
 
-# ── LOBBY ───────────────────────────────────────────────
+# ── TABLES (host side) ──────────────────────────────────
+func _new_code() -> String:
+	for _attempt in 200:
+		var c := ""
+		for i in CODE_LENGTH:
+			c += CODE_CHARS[randi() % CODE_CHARS.length()]
+		if not tables.has(c):
+			return c
+	return ""
+
+
+func _create_table() -> Table:
+	var t := Table.new()
+	t.code = _new_code()
+	t.config = GameConfig.to_dict()
+	t.holder = Node.new()
+	t.holder.name = "Table_" + t.code
+	var deck : Node = load("res://scripts/core/DeckManager.gd").new()
+	deck.name = "Deck"
+	var gs : Node = load("res://scripts/core/GameState.gd").new()
+	gs.name = "Game"
+	gs.set("deck_manager", deck)
+	t.holder.add_child(deck)
+	t.holder.add_child(gs)
+	add_child(t.holder)
+	t.gs = gs
+	tables[t.code] = t
+	_hook_table(t)
+	print("[Server] Table %s created (%d tables)" % [t.code, tables.size()])
+	return t
+
+
+func _close_table(t: Table) -> void:
+	for c in t.conns:
+		var sig : Signal = c[0]
+		if sig.is_connected(c[1]):
+			sig.disconnect(c[1])
+	t.conns.clear()
+	if t.holder and is_instance_valid(t.holder):
+		t.holder.queue_free()
+		print("[Server] Table %s closed" % t.code)
+	t.holder = null
+
+
+# Every change in a table's game → send that table fresh snapshots
+func _hook_table(t: Table) -> void:
+	var gs := t.gs
+	var q := _queue_broadcast.bind(t)
+	var pairs := [
+		[gs.game_started, q],
+		[gs.turn_changed, q.unbind(1)],
+		[gs.phase_changed, q.unbind(1)],
+		[gs.card_discarded, q.unbind(2)],
+		[gs.tunnela_declared, q.unbind(2)],
+		[gs.player_opened, q.unbind(2)],
+		[gs.tiplu_revealed_to_player, q.unbind(2)],
+		[gs.cut_initiated, q.unbind(1)],
+		[gs.game_won, q.unbind(2)],
+		[gs.seat_became_cpu, _on_seat_became_cpu.bind(t)],
+		[gs.card_drawn, _on_card_drawn.bind(t)],
+		[gs.status_message, _on_status_message.bind(t)],
+	]
+	for pr in pairs:
+		(pr[0] as Signal).connect(pr[1])
+		t.conns.append(pr)
+
+
+func _table_of(peer: int) -> Table:
+	return tables.get(peer_table.get(peer, ""), null)
+
+
 @rpc("any_peer", "reliable")
-func _register(player_name: String) -> void:
+func _register(player_name: String, code: String) -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if in_game:
-		_rejected.rpc_id(id, "That table is in the middle of a game — try again when it finishes.")
-		_kick_later(id)
+	var t : Table = null
+	code = clean_code(code)
+	if not is_dedicated_server:
+		t = tables.get(HOME_CODE)          # A player host has one table — no code needed
+	elif code == "":
+		if tables.size() >= MAX_TABLES:
+			_reject(id, "The server is full right now — try again in a bit.")
+			return
+		t = _create_table()
+	else:
+		t = tables.get(code)
+		if t == null:
+			_reject(id, "There's no table with the code %s. Check the code with your friend." % code)
+			return
+	if t == null:
+		_reject(id, "That table isn't available.")
 		return
-	var seat := _free_seat()
+	if t.in_game:
+		_reject(id, "Table %s is in the middle of a game — try again when it finishes." % t.code)
+		return
+	var seat := _free_seat(t)
 	if seat < 0:
-		_rejected.rpc_id(id, "The table is full.")
-		_kick_later(id)
+		_reject(id, "Table %s is full." % t.code)
 		return
-	lobby[id] = { "name": _clean_name(player_name), "seat": seat }
-	if dedicated:
-		print("[Server] %s joined (seat %d)" % [lobby[id]["name"], seat + 1])
-	_pick_leader()
-	_send_lobby()
+	t.lobby[id] = { "name": _clean_name(player_name), "seat": seat }
+	peer_table[id] = t.code
+	if is_dedicated_server:
+		print("[Server] %s joined table %s (seat %d)" % [t.lobby[id]["name"], t.code, seat + 1])
+	_pick_leader(t)
+	_send_lobby(t)
 
 
-func _pick_leader() -> void:
-	if not dedicated:
-		leader_id = 1
+func _reject(id: int, reason: String) -> void:
+	_rejected.rpc_id(id, reason)
+	_kick_later(id)
+
+
+func _pick_leader(t: Table) -> void:
+	if not is_dedicated_server:
+		t.leader_id = 1
 		return
-	if lobby.has(leader_id):
+	if t.lobby.has(t.leader_id):
 		return
-	var ids := lobby.keys()
+	var ids := t.lobby.keys()
 	ids.sort()
-	leader_id = ids[0] if not ids.is_empty() else 0
+	t.leader_id = ids[0] if not ids.is_empty() else 0
 
 
-func _free_seat() -> int:
+func _free_seat(t: Table) -> int:
 	var taken := {}
-	for id in lobby:
-		taken[lobby[id]["seat"]] = true
-	for s in seat_count:
+	for id in t.lobby:
+		taken[t.lobby[id]["seat"]] = true
+	for s in t.seat_count:
 		if not taken.has(s):
 			return s
 	return -1
 
 
-func _repack_seats() -> void:
+func _repack_seats(t: Table) -> void:
 	var s := 0
-	var ids := lobby.keys()
+	var ids := t.lobby.keys()
 	ids.sort()
+	if ids.has(1):       # A player host always keeps seat 1
+		ids.erase(1)
+		ids.push_front(1)
 	for id in ids:
-		lobby[id]["seat"] = s
+		t.lobby[id]["seat"] = s
 		s += 1
 
 
@@ -362,16 +494,23 @@ func _rejected(reason: String) -> void:
 	connection_failed.emit(reason)
 
 
+# ── LOBBY SETTINGS (leader / player host) ───────────────
 func set_seat_count(n: int) -> void:
 	if is_client():
 		if can_manage():
 			_req_seat_count.rpc_id(1, n)
 		return
-	if not is_host():
+	var t := _table_of(1)
+	if t:
+		_set_seat_count(t, n)
+
+
+func _set_seat_count(t: Table, n: int) -> void:
+	if t.in_game:
 		return
-	seat_count = clampi(n, max(GameConfig.MIN_PLAYERS, lobby.size()), GameConfig.MAX_PLAYERS)
-	_repack_seats()
-	_send_lobby()
+	t.seat_count = clampi(n, max(GameConfig.MIN_PLAYERS, t.lobby.size()), GameConfig.MAX_PLAYERS)
+	_repack_seats(t)
+	_send_lobby(t)
 
 
 func update_settings() -> void:
@@ -379,46 +518,65 @@ func update_settings() -> void:
 		if can_manage():
 			_req_settings.rpc_id(1, GameConfig.to_dict())
 		return
-	if is_host():
-		_send_lobby()
+	var t := _table_of(1)
+	if t:
+		t.config = GameConfig.to_dict()
+		_send_lobby(t)
 
 
 @rpc("any_peer", "reliable")
 func _req_seat_count(n: int) -> void:
-	if is_host() and multiplayer.get_remote_sender_id() == leader_id and not in_game:
-		set_seat_count(n)
+	var id := multiplayer.get_remote_sender_id()
+	var t := _table_of(id)
+	if is_host() and t and id == t.leader_id:
+		_set_seat_count(t, n)
 
 
 @rpc("any_peer", "reliable")
 func _req_settings(cfg: Dictionary) -> void:
-	if is_host() and multiplayer.get_remote_sender_id() == leader_id:
-		GameConfig.from_dict(cfg)
-		_send_lobby()
+	var id := multiplayer.get_remote_sender_id()
+	var t := _table_of(id)
+	if is_host() and t and id == t.leader_id:
+		for k in ["game_mode", "rate_per_point", "cpu_difficulty"]:
+			if cfg.has(k):
+				t.config[k] = cfg[k]
+		_send_lobby(t)
 
 
 @rpc("any_peer", "reliable")
 func _req_start() -> void:
-	if is_host() and multiplayer.get_remote_sender_id() == leader_id:
-		start_online_game()
+	var id := multiplayer.get_remote_sender_id()
+	var t := _table_of(id)
+	if is_host() and t and id == t.leader_id:
+		_start_table(t)
 
 
-func _send_lobby() -> void:
+func _send_lobby(t: Table) -> void:
 	var list : Array = []
-	for id in lobby:
-		list.append([id, lobby[id]["name"], lobby[id]["seat"]])
-	_lobby_update.rpc(list, seat_count, GameConfig.to_dict(), leader_id, dedicated)
-	lobby_changed.emit()
+	for id in t.lobby:
+		list.append([id, t.lobby[id]["name"], t.lobby[id]["seat"]])
+	for id in t.lobby:
+		if id == 1:
+			# The player host's own screen
+			_apply_lobby(list, t.seat_count, t.config, t.leader_id, false, t.code)
+		else:
+			_lobby_update.rpc_id(id, list, t.seat_count, t.config, t.leader_id, is_dedicated_server, t.code)
 
 
 @rpc("authority", "reliable")
-func _lobby_update(list: Array, seats: int, cfg: Dictionary, leader: int, is_dedicated: bool) -> void:
+func _lobby_update(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String) -> void:
+	_apply_lobby(list, seats, cfg, leader, is_ded, code)
+
+
+func _apply_lobby(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String) -> void:
 	var was_empty := lobby.is_empty()
-	lobby.clear()
+	lobby = {}
 	for e in list:
 		lobby[int(e[0])] = { "name": e[1], "seat": int(e[2]) }
 	seat_count = seats
 	leader_id = leader
-	dedicated = is_dedicated
+	dedicated = is_ded
+	table_code = code
 	GameConfig.from_dict(cfg)
 	if was_empty:
 		joined_lobby.emit()
@@ -435,26 +593,91 @@ func seat_label(seat: int) -> String:
 	return "CPU %d" % seat
 
 
+# An invite friends can use: the page link (when known) plus the code
+func invite_text() -> String:
+	var link := ""
+	if OS.has_feature("web"):
+		var v : Variant = JavaScriptBridge.eval(
+			"(function(){try{return (window.top===window)?location.origin+location.pathname:'';}catch(e){return '';}})()", true)
+		if v != null and str(v) != "":
+			link = "%s?server=%s&room=%s" % [str(v), server_address, table_code]
+	if link != "":
+		return "Join my Marriage table: %s  (code %s)" % [link, table_code]
+	return "Join my Marriage table — open the game, tap Play Online and enter code %s" % table_code
+
+
 # ── START GAME ──────────────────────────────────────────
 func start_online_game() -> void:
 	if is_client():
 		if can_manage():
 			_req_start.rpc_id(1)
 		return
-	if not is_host() or lobby.is_empty():
+	var t := _table_of(1)
+	if t:
+		_start_table(t)
+
+
+func _start_table(t: Table) -> void:
+	if t.lobby.is_empty():
 		return
 	var names  : Array = []
 	var humans : Array = []
 	var seat_map : Dictionary = {}
-	for s in seat_count:
+	for s in t.seat_count:
 		names.append("CPU %d" % s)
-	for id in lobby:
-		var seat : int = lobby[id]["seat"]
-		names[seat] = lobby[id]["name"]
+	for id in t.lobby:
+		var seat : int = t.lobby[id]["seat"]
+		names[seat] = t.lobby[id]["name"]
 		humans.append(seat)
 		seat_map[id] = seat
-	_begin.rpc(seat_count, names, humans, GameConfig.to_dict(), seat_map)
-	_begin(seat_count, names, humans, GameConfig.to_dict(), seat_map)
+	t.in_game = true
+	for id in t.lobby:
+		if id != 1:
+			_begin.rpc_id(id, t.seat_count, names, humans, t.config, seat_map)
+	if is_dedicated_server:
+		print("[Server] Table %s: starting a %d-seat game (%s)" % [t.code, t.seat_count, ", ".join(names)])
+		_run_server_game(t, names, humans)
+	elif t.lobby.has(1):
+		_begin(t.seat_count, names, humans, t.config, seat_map)   # Player host plays too
+
+
+# Dedicated server: run the table's game with its own CPUs
+func _run_server_game(t: Table, names: Array, humans: Array) -> void:
+	_clear_cpus(t)
+	var gs := t.gs
+	gs.set("seat_names", names)
+	gs.set("human_seats", humans.duplicate())
+	gs.set("local_player", 0)
+	gs.set("rules", t.config.duplicate())
+	for seat in t.seat_count:
+		if not humans.has(seat):
+			_spawn_cpu(t, seat)
+	gs.start_game(t.seat_count, true)
+
+
+func _spawn_cpu(t: Table, seat: int) -> Node:
+	var cpu : Node = load("res://scripts/core/CPUPlayer.gd").new()
+	cpu.set("player_index", seat)
+	cpu.set("game_state_node", t.gs)
+	cpu.set("difficulty", int(t.config.get("cpu_difficulty", GameConfig.cpu_difficulty)))
+	cpu.set("difficulty_given", true)
+	t.holder.add_child(cpu)
+	t.cpus.append(cpu)
+	return cpu
+
+
+func _clear_cpus(t: Table) -> void:
+	for c in t.cpus:
+		if is_instance_valid(c):
+			c.queue_free()
+	t.cpus.clear()
+
+
+func _on_seat_became_cpu(seat: int, t: Table) -> void:
+	_queue_broadcast(t)
+	if is_dedicated_server and t.holder:
+		var cpu := _spawn_cpu(t, seat)
+		cpu.call("take_over")
 
 
 @rpc("authority", "reliable")
@@ -466,11 +689,7 @@ func _begin(num: int, names: Array, humans: Array, cfg: Dictionary, seat_map: Di
 	GameState.human_seats    = humans.duplicate()
 	GameState.local_player   = int(seat_map.get(my_peer_id(), 0))
 	in_game = true
-	if dedicated and is_host():
-		print("[Server] Starting a %d-seat game: %s" % [num, ", ".join(names)])
-		server_begin.emit()   # ServerMain runs the game; no screen to show
-	else:
-		get_tree().change_scene_to_file(GAME_SCENE)
+	get_tree().change_scene_to_file(GAME_SCENE)
 
 
 # Client's game screen is loaded → ask for the current state
@@ -484,8 +703,9 @@ func _client_ready() -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if lobby.has(id) and not GameState.players.is_empty():
-		_snapshot.rpc_id(id, GameState.build_snapshot(lobby[id]["seat"]))
+	var t := _table_of(id)
+	if t and t.lobby.has(id) and not t.gs.players.is_empty():
+		_snapshot.rpc_id(id, t.gs.build_snapshot(t.lobby[id]["seat"]))
 
 
 # ── ACTIONS (client → host) ─────────────────────────────
@@ -496,35 +716,38 @@ func send_action(method: String, args: Array) -> void:
 
 @rpc("any_peer", "reliable")
 func _action(method: String, args: Array) -> void:
-	if not is_host() or not in_game:
+	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if not lobby.has(id) or not ALLOWED_ACTIONS.has(method) or args.is_empty():
+	var t := _table_of(id)
+	if t == null or not t.in_game or not t.lobby.has(id):
 		return
-	var seat : int = lobby[id]["seat"]
+	if not ALLOWED_ACTIONS.has(method) or args.is_empty():
+		return
+	var seat : int = t.lobby[id]["seat"]
 	args[0] = seat   # A player can only ever act for their own seat
-	GameState.acting_seat = seat
-	GameState.callv(method, args)
-	GameState.acting_seat = -1
-	_queue_broadcast()
+	t.gs.acting_seat = seat
+	t.gs.callv(method, args)
+	t.gs.acting_seat = -1
+	_queue_broadcast(t)
 
 
 # ── SNAPSHOTS & EVENTS (host → clients) ─────────────────
-func _queue_broadcast() -> void:
-	if not is_host() or not in_game or _broadcast_queued:
+func _queue_broadcast(t: Table) -> void:
+	if not is_host() or not t.in_game or t.queued:
 		return
-	_broadcast_queued = true
-	_broadcast.call_deferred()
+	t.queued = true
+	_broadcast.call_deferred(t)
 
 
-func _broadcast() -> void:
-	_broadcast_queued = false
-	if not is_host() or GameState.players.is_empty():
+func _broadcast(t: Table) -> void:
+	t.queued = false
+	if not is_host() or t.gs == null or not is_instance_valid(t.gs) or t.gs.players.is_empty():
 		return
-	for id in lobby:
+	for id in t.lobby:
 		if id == 1:
 			continue
-		_snapshot.rpc_id(id, GameState.build_snapshot(lobby[id]["seat"]))
+		_snapshot.rpc_id(id, t.gs.build_snapshot(t.lobby[id]["seat"]))
 
 
 @rpc("authority", "reliable")
@@ -532,34 +755,34 @@ func _snapshot(snap: Dictionary) -> void:
 	GameState.apply_snapshot(snap)
 
 
-func _peer_for_seat(seat: int) -> int:
-	for id in lobby:
-		if lobby[id]["seat"] == seat:
+func _peer_for_seat(t: Table, seat: int) -> int:
+	for id in t.lobby:
+		if t.lobby[id]["seat"] == seat:
 			return id
 	return 0
 
 
-func _on_status_message(msg: String, is_error: bool) -> void:
-	if not is_host() or not in_game:
+func _on_status_message(msg: String, is_error: bool, t: Table) -> void:
+	if not is_host() or not t.in_game:
 		return
 	if is_error:
 		# Errors only go to the player who caused them
-		var id := _peer_for_seat(GameState.acting_seat)
+		var id := _peer_for_seat(t, t.gs.acting_seat)
 		if id > 1:
 			_status.rpc_id(id, msg, true)
 		return
-	for id in lobby:
+	for id in t.lobby:
 		if id != 1:
 			_status.rpc_id(id, msg, false)
 
 
-func _on_card_drawn(seat: int, card: CardData) -> void:
-	_queue_broadcast()
-	if not is_host() or not in_game:
+func _on_card_drawn(seat: int, card: CardData, t: Table) -> void:
+	_queue_broadcast(t)
+	if not is_host() or not t.in_game:
 		return
-	var id := _peer_for_seat(seat)
+	var id := _peer_for_seat(t, seat)
 	if id > 1:
-		var seen : bool = GameState.players[seat].has_seen_tiplu
+		var seen : bool = t.gs.players[seat].has_seen_tiplu
 		_drawn.rpc_id(id, card.to_dict(not seen))
 
 

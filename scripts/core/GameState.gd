@@ -67,9 +67,12 @@ var local_player   : int   = 0      # Which seat is "you" on this computer
 var seat_names     : Array = []     # Online: names per seat
 var human_seats    : Array = [0]    # Seats controlled by people (others are CPU)
 
-# Kept for compatibility with older callers
+# Table settings for this game (filled from `rules` when a game starts)
 var game_mode      : String = "normal"
 var rate_per_point : int    = 1
+# Per-table settings on a multi-table server ({game_mode, rate_per_point}).
+# Empty = use the global GameConfig (offline games, player-hosted tables).
+var rules          : Dictionary = {}
 
 
 # ── LIVE GAME STATE ─────────────────────────────────────
@@ -103,7 +106,9 @@ var _resume_draw_after_cut : bool = false
 # ══════════════════════════════════════════════════════════
 
 func _ready() -> void:
-	deck_manager   = get_node("/root/DeckManager")
+	# A server table brings its own deck; otherwise use the global one
+	if deck_manager == null:
+		deck_manager = get_node("/root/DeckManager")
 	meld_validator = get_node("/root/MeldValidator")
 	deck_manager.tiplu_revealed.connect(_on_tiplu_revealed)
 	deck_manager.waiting_for_cut.connect(_on_waiting_for_cut)
@@ -126,8 +131,8 @@ func start_game(
 	var seats_changed : bool = num_players != p_num_players or players.size() != p_num_players
 	num_players    = p_num_players
 	is_multiplayer = p_multiplayer
-	rate_per_point = GameConfig.rate_per_point
-	game_mode      = GameConfig.game_mode
+	rate_per_point = int(rules.get("rate_per_point", GameConfig.rate_per_point))
+	game_mode      = str(rules.get("game_mode", GameConfig.game_mode))
 	turn_number    = 0
 	current_player = 0
 	cutter_index   = -1
@@ -701,7 +706,7 @@ func _finish_game(p_winner: int) -> void:
 func _calculate_all_scores(p_winner: int) -> Array:
 	var n : int = num_players
 	var maal : Array = []   # [{items, total}] per player
-	var mode : String = GameConfig.game_mode
+	var mode : String = game_mode
 
 	for p in players:
 		var m := _maal_breakdown(p)
@@ -754,7 +759,7 @@ func _calculate_all_scores(p_winner: int) -> Array:
 	results[p_winner]["net"] = winner_net
 
 	for r in results:
-		r["money"] = r["net"] * GameConfig.rate_per_point
+		r["money"] = r["net"] * rate_per_point
 		players[r["player_index"]].card_points = r["maal"]
 		players[r["player_index"]].net_payment = r["net"]
 		print("[GameState] %s: maal=%d pays_winner=%d net=%d" % [

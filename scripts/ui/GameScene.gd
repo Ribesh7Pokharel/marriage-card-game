@@ -58,6 +58,8 @@ var _dragging          : bool   = false
 var _hand_step         : float  = 60.0
 var _L                 : Dictionary = {}   # Responsive layout metrics
 var _felt              : ColorRect = null
+var _history_saved     : bool = false
+var _session_label     : RichTextLabel = null
 
 # The oval table drawn on the felt (same numbers as UIKit's felt shader)
 const TABLE_CENTER := Vector2(0.5, 0.42)
@@ -540,6 +542,7 @@ func _connect_signals() -> void:
 	DeckManager.waiting_for_cut.connect(_on_waiting_for_cut)
 	GameState.state_synced.connect(_on_state_synced)
 	GameState.seat_became_cpu.connect(_on_seat_became_cpu)
+	NetworkManager.session_changed.connect(_show_session_totals)
 
 func _connect_buttons() -> void:
 	btn_quit.pressed.connect(_on_quit)
@@ -746,6 +749,50 @@ func _on_game_won(_winner_index: int, _scores: Array) -> void:
 	if win_panel:
 		win_panel.show()
 	_update_play_again_button()
+	_save_to_history()
+	_show_session_totals()
+
+
+# Online games go into this device's game log (Main menu → Game History)
+func _save_to_history() -> void:
+	if _history_saved or not GameState.is_multiplayer or GameState.last_scores.is_empty():
+		return
+	_history_saved = true
+	var mode : String = str(GameState.last_scores[0].get("mode", GameConfig.game_mode))
+	GameHistory.record(GameState.last_scores, GameState.local_player,
+		NetworkManager.table_code, mode, GameConfig.rate_per_point)
+
+
+# Running totals for everyone at this table (online only)
+func _show_session_totals() -> void:
+	if not GameState.is_multiplayer or not scores_container:
+		return
+	if _session_label == null or not is_instance_valid(_session_label):
+		_session_label = RichTextLabel.new()
+		_session_label.bbcode_enabled = true
+		_session_label.fit_content = true
+		_session_label.add_theme_font_size_override("normal_font_size", 14)
+		_session_label.add_theme_font_size_override("bold_font_size", 14)
+		scores_container.add_child(_session_label)
+	var totals : Array = NetworkManager.session_totals
+	if totals.is_empty():
+		_session_label.text = ""
+		return
+	var games : int = 0
+	for e in totals:
+		games = max(games, int(e["games"]))
+	var rate : int = GameConfig.rate_per_point
+	var t := "[b][color=#f5a623]This table so far — %d game%s[/color][/b]   " % [games, "" if games == 1 else "s"]
+	var parts : Array[String] = []
+	for e in totals:
+		var net : int = e["net"]
+		var col := "#5fd35f" if net >= 0 else "#ff6b6b"
+		var s := "%s [color=%s]%s[/color]" % [e["name"], col, _signed(net)]
+		if rate > 0:
+			s += " [color=%s](%s)[/color]" % [col, _signed(int(e["money"]))]
+		parts.append(s)
+	t += "   ·   ".join(parts)
+	_session_label.text = t
 
 func _update_play_again_button() -> void:
 	if NetworkManager.is_online() and NetworkManager.can_manage():
@@ -768,12 +815,14 @@ func _on_scores_calculated(results: Array) -> void:
 	rtl.bbcode_enabled = true
 	rtl.fit_content = false
 	rtl.scroll_active = true
-	rtl.custom_minimum_size = Vector2(0, 430)
+	rtl.custom_minimum_size = Vector2(0, 260)
 	rtl.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rtl.add_theme_font_size_override("normal_font_size", 15)
 	rtl.add_theme_font_size_override("bold_font_size", 15)
 	rtl.text = score_sheet_bbcode(results)
 	scores_container.add_child(rtl)
+	_session_label = null
+	_show_session_totals()
 
 	if win_label:
 		for r in results:

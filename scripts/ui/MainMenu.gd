@@ -11,6 +11,7 @@ const GAME_SCENE   := "res://scenes/screens/GameScene.tscn"
 const RULES_SCENE  := "res://scenes/screens/RulesScreen.tscn"
 const HOWTO_SCENE  := "res://scenes/screens/HowToPlayScreen.tscn"
 const LOBBY_SCENE  := "res://scenes/screens/LobbyScreen.tscn"
+const HISTORY_SCENE := "res://scenes/screens/HistoryScreen.tscn"
 
 var _fan : Control
 
@@ -156,7 +157,7 @@ func _build_menu_side() -> Control:
 
 	var links := HBoxContainer.new()
 	links.add_theme_constant_override("separation", 10)
-	for pair in [["Rules", RULES_SCENE], ["How to Play", HOWTO_SCENE]]:
+	for pair in [["Rules", RULES_SCENE], ["How to Play", HOWTO_SCENE], ["History", HISTORY_SCENE]]:
 		var b := UIKit.button(pair[0], 16)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var scene_path : String = pair[1]

@@ -26,6 +26,7 @@ signal lobby_changed
 signal connection_failed(reason: String)
 signal joined_lobby
 signal connect_progress(message: String)   # "Waking the server up…" while retrying
+signal session_changed   # Running totals at my table were updated
 
 const DEFAULT_PORT : int = 7777
 const GAME_SCENE   : String = "res://scenes/screens/GameScene.tscn"
@@ -56,6 +57,7 @@ class Table:
 	var in_game    : bool = false
 	var config     : Dictionary = {}  # {game_mode, rate_per_point, cpu_difficulty}
 	var queued     : bool = false     # A snapshot broadcast is pending
+	var session    : Dictionary = {}  # name -> {games, net, money}: running totals at this table
 	var conns      : Array = []       # [signal, callable] to undo on close
 
 
@@ -70,6 +72,8 @@ var last_error : String = ""      # Shown on the main menu after a disconnect
 var server_port: int    = DEFAULT_PORT
 var lobby      : Dictionary = {}  # peer_id -> {name, seat} at my table
 var server_address : String = ""  # What the player typed (for invite links)
+# Running totals at my table since it was created: [{name, games, net, money}]
+var session_totals : Array = []
 
 # ── Host side ───────────────────────────────────────────
 var is_dedicated_server : bool = false
@@ -256,6 +260,7 @@ func leave(reason: String = "") -> void:
 	in_game = false
 	leader_id = 0
 	table_code = ""
+	session_totals = []
 	GameState.is_multiplayer = false
 	if reason != "":
 		last_error = reason
@@ -394,6 +399,7 @@ func _hook_table(t: Table) -> void:
 		[gs.tiplu_revealed_to_player, q.unbind(2)],
 		[gs.cut_initiated, q.unbind(1)],
 		[gs.game_won, q.unbind(2)],
+		[gs.game_won, _on_table_game_won.bind(t)],
 		[gs.seat_became_cpu, _on_seat_became_cpu.bind(t)],
 		[gs.card_drawn, _on_card_drawn.bind(t)],
 		[gs.status_message, _on_status_message.bind(t)],
@@ -401,6 +407,37 @@ func _hook_table(t: Table) -> void:
 	for pr in pairs:
 		(pr[0] as Signal).connect(pr[1])
 		t.conns.append(pr)
+
+
+# A game finished at a table: add it to the table's running totals
+func _on_table_game_won(_winner: int, scores: Array, t: Table) -> void:
+	for r in scores:
+		var key : String = str(r["player_name"]).trim_suffix(" (CPU)")
+		var e : Dictionary = t.session.get(key, {"games": 0, "net": 0, "money": 0})
+		e["games"] += 1
+		e["net"] += int(r["net"])
+		e["money"] += int(r["money"])
+		t.session[key] = e
+	var list : Array = []
+	for pname in t.session:
+		var e2 : Dictionary = t.session[pname]
+		list.append({"name": pname, "games": e2["games"], "net": e2["net"], "money": e2["money"]})
+	list.sort_custom(func(a, b): return a["net"] > b["net"])
+	for id in t.lobby:
+		if id == 1:
+			_apply_session(list)
+		else:
+			_session_update.rpc_id(id, list)
+
+
+@rpc("authority", "reliable")
+func _session_update(list: Array) -> void:
+	_apply_session(list)
+
+
+func _apply_session(list: Array) -> void:
+	session_totals = list
+	session_changed.emit()
 
 
 func _table_of(peer: int) -> Table:
@@ -688,6 +725,13 @@ func _begin(num: int, names: Array, humans: Array, cfg: Dictionary, seat_map: Di
 	GameState.seat_names     = names
 	GameState.human_seats    = humans.duplicate()
 	GameState.local_player   = int(seat_map.get(my_peer_id(), 0))
+	if is_client():
+		# Forget the previous game so the new screen doesn't re-show its
+		# results (or save them to history twice) before the host's first update
+		GameState.players.clear()
+		GameState.last_scores = []
+		GameState.winner_index = -1
+		GameState.phase = GameState.Phase.WAITING
 	in_game = true
 	get_tree().change_scene_to_file(GAME_SCENE)
 

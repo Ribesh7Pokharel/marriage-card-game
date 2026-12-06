@@ -44,7 +44,7 @@ const HOME_CODE    : String = "HOME"  # The single table of a player host
 const QUICK_CODE   : String = "*"     # "Seat me at any open table"
 
 # Open tables (Quick Play)
-const OPEN_SEATS      : int   = 4
+const OPEN_SEATS      : int   = 5
 const OPEN_FIRST_WAIT : float = 30.0   # Seconds to wait for others before the first game
 const OPEN_FULL_WAIT  : float = 4.0    # Table filled up → start almost straight away
 const OPEN_NEXT_WAIT  : float = 25.0   # Time on the score sheet before the next game
@@ -66,7 +66,7 @@ class Table:
 	var holder     : Node = null      # Owns gs / deck / CPUs (dedicated server only)
 	var cpus       : Array = []
 	var lobby      : Dictionary = {}  # peer_id -> {name, seat}
-	var seat_count : int = 4
+	var seat_count : int = 5
 	var leader_id  : int = 0
 	var in_game    : bool = false
 	var config     : Dictionary = {}  # {game_mode, rate_per_point, cpu_difficulty}
@@ -81,7 +81,7 @@ class Table:
 
 # ── What THIS player sees (their own table) ─────────────
 var my_name    : String = "Player"
-var seat_count : int    = 4
+var seat_count : int    = 5
 var in_game    : bool   = false
 var dedicated  : bool   = false   # Is the table on a dedicated server?
 var leader_id  : int    = 0
@@ -160,6 +160,16 @@ func seconds_to_start() -> int:
 
 func can_host_here() -> bool:
 	return not OS.has_feature("web")   # Browsers can't open a server
+
+
+# The address the Play Online screen asks for "players online"
+# (only hosted servers have it — not a host on your Wi-Fi)
+static func stats_url(address: String) -> String:
+	var url := server_url(address)
+	if not url.begins_with("wss://"):
+		return ""
+	var host := url.substr(6).split("/")[0]
+	return "https://%s/stats" % host
 
 
 # ── HOST / JOIN / LEAVE ─────────────────────────────────

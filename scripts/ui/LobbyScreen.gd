@@ -30,6 +30,10 @@ var _back_btn    : Button
 var _subtitle    : Label
 var _quick_btn   : Button
 var _open_note   : Label
+var _online_lbl  : Label
+var _stats_req   : HTTPRequest
+var _stats_busy  : bool = false
+const STATS_EVERY : float = 15.0
 
 
 func _ready() -> void:
@@ -48,6 +52,11 @@ func _ready() -> void:
 	_subtitle = sub
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	outer.add_child(sub)
+	# "● 7 players online" — from the server's /stats page
+	_online_lbl = UIKit.label("", 15, UIKit.GOLD)
+	_online_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_online_lbl.hide()
+	outer.add_child(_online_lbl)
 	var card := PanelContainer.new()
 	outer.add_child(card)
 	var vb := VBoxContainer.new()
@@ -167,7 +176,7 @@ func _ready() -> void:
 	_host_tools.add_theme_constant_override("separation", 6)
 	_lobby_box.add_child(_host_tools)
 
-	_seat_spin = _spin_row(_host_tools, "Seats at the table", GameConfig.MIN_PLAYERS, GameConfig.MAX_PLAYERS, 4)
+	_seat_spin = _spin_row(_host_tools, "Seats at the table", GameConfig.MIN_PLAYERS, GameConfig.MAX_PLAYERS, GameConfig.MAX_PLAYERS)
 	_seat_spin.value_changed.connect(func(v): NetworkManager.set_seat_count(int(v)))
 	var mode_row := HBoxContainer.new()
 	var mode_lbl := UIKit.label("Game mode", 15)
@@ -205,8 +214,59 @@ func _ready() -> void:
 	NetworkManager.connection_failed.connect(_on_failed)
 	NetworkManager.connect_progress.connect(func(msg): _info_label.text = msg)
 
+	_stats_req = HTTPRequest.new()
+	_stats_req.timeout = 70.0   # A sleeping free server can take a minute to wake
+	_stats_req.request_completed.connect(_on_stats)
+	add_child(_stats_req)
+	var poll := Timer.new()
+	poll.wait_time = STATS_EVERY
+	poll.autostart = true
+	poll.timeout.connect(_fetch_stats)
+	add_child(poll)
+	_ip_edit.text_submitted.connect(func(_t): _fetch_stats())
+	_ip_edit.focus_exited.connect(_fetch_stats)
+	_fetch_stats()
+
 	if NetworkManager.is_online():
 		_refresh()   # Came back from a game while still connected
+
+
+# ── PLAYERS ONLINE ──────────────────────────────────────
+func _fetch_stats() -> void:
+	if _stats_busy or not _connect_box.visible:
+		return
+	var url := NetworkManager.stats_url(_ip_edit.text)
+	if url == "":
+		_set_online_visible(false)   # A host on your Wi-Fi has no /stats
+		return
+	if not _online_lbl.visible:
+		_online_lbl.text = "Checking who's online..."
+		_set_online_visible(true)
+	_stats_busy = _stats_req.request(url) == OK
+
+
+func _on_stats(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_stats_busy = false
+	var data : Variant = JSON.parse_string(body.get_string_from_utf8()) if result == HTTPRequest.RESULT_SUCCESS and code == 200 else null
+	if not data is Dictionary:
+		_set_online_visible(false)
+		return
+	var n := int(data.get("players", 0))
+	var waiting := int(data.get("open_waiting", 0))
+	if n == 0:
+		_online_lbl.text = "●  Nobody's online right now — Quick Play starts a table with CPUs"
+	else:
+		_online_lbl.text = "●  %d %s online" % [n, "player" if n == 1 else "players"]
+		if waiting > 0:
+			_online_lbl.text += "  ·  %d waiting at an open table — tap Quick Play!" % waiting
+	_set_online_visible(true)
+
+
+# The online line takes the subtitle's place (saves room on small screens)
+func _set_online_visible(on: bool) -> void:
+	if _connect_box.visible:
+		_online_lbl.visible = on
+		_subtitle.visible = not on
 
 
 func _spin_row(parent: Control, text: String, lo: int, hi: int, val: int) -> SpinBox:
@@ -298,6 +358,11 @@ func _show_lobby_view(on: bool) -> void:
 	_lobby_box.visible = on
 	_back_btn.visible = not on
 	_subtitle.visible = not on
+	if on:
+		_online_lbl.hide()
+	else:
+		_online_lbl.hide()
+		_fetch_stats()
 
 
 func _update_join_button() -> void:

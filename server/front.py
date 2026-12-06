@@ -5,27 +5,49 @@ Listens on the public port ($PORT) and:
   • passes WebSocket connections (the game) straight through to the
     Godot server on an internal port, byte for byte;
   • answers normal browser visits with a friendly landing page;
-  • answers /health with "ok" (for the host's health checks).
+  • answers /health with "ok" (for the host's health checks);
+  • answers /stats with how many people are playing (JSON, for the
+    "players online" line on the game's Play Online screen).
 
 Usage: front.py <public_port> <godot_port>
 """
 import asyncio
+import json
 import os
 import sys
+import time
 
 PUBLIC_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "10000"))
 GODOT_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 7778
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLAY_URL = os.environ.get("PLAY_URL", "https://duplicate-6919.itch.io/marriage-card-game")
+# The Godot server writes its numbers here every few seconds (see ServerMain.gd)
+STATS_FILE = os.environ.get("STATS_FILE", "/tmp/marriage_stats.json")
+ws_open = 0   # Game connections passing through right now (fallback count)
 
 with open(os.path.join(HERE, "landing.html"), encoding="utf-8") as f:
     LANDING = f.read().replace("{{PLAY_URL}}", PLAY_URL).encode("utf-8")
 
 
-def http_response(status: str, body: bytes, ctype: str = "text/html; charset=utf-8", head_only=False) -> bytes:
+def stats() -> bytes:
+    data = None
+    try:
+        if time.time() - os.path.getmtime(STATS_FILE) < 30:
+            with open(STATS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if not isinstance(data, dict):
+        data = {"players": ws_open, "open_waiting": 0}
+    return json.dumps(data).encode()
+
+
+def http_response(status: str, body: bytes, ctype: str = "text/html; charset=utf-8", head_only=False,
+                  extra: str = "") -> bytes:
     headers = (
         f"HTTP/1.1 {status}\r\n"
         f"Content-Type: {ctype}\r\n"
+        f"{extra}"
         f"Content-Length: {len(body)}\r\n"
         "Cache-Control: no-cache\r\n"
         "Connection: close\r\n\r\n"
@@ -51,6 +73,7 @@ async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
 
 
 async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
+    global ws_open
     try:
         head = await asyncio.wait_for(client_r.readuntil(b"\r\n\r\n"), timeout=20)
     except Exception:
@@ -75,13 +98,21 @@ async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter)
             await client_w.drain()
             client_w.close()
             return
-        godot_w.write(head)
-        await godot_w.drain()
-        await asyncio.gather(pipe(client_r, godot_w), pipe(godot_r, client_w))
+        ws_open += 1
+        try:
+            godot_w.write(head)
+            await godot_w.drain()
+            await asyncio.gather(pipe(client_r, godot_w), pipe(godot_r, client_w))
+        finally:
+            ws_open -= 1
         return
 
     head_only = method == "HEAD"
-    if path.startswith("/health"):
+    if path.startswith("/stats"):
+        # Read by the game from other sites (e.g. itch.io), so allow any origin
+        reply = http_response("200 OK", stats(), "application/json", head_only,
+                              "Access-Control-Allow-Origin: *\r\n")
+    elif path.startswith("/health"):
         reply = http_response("200 OK", b"ok", "text/plain", head_only)
     elif path in ("/", "/index.html") or path.startswith("/?"):
         reply = http_response("200 OK", LANDING, head_only=head_only)

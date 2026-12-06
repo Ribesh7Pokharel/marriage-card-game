@@ -7,6 +7,7 @@ extends Node
 # ═══════════════════════════════════════════════════════
 
 const STATUS_EVERY : float = 600.0   # seconds
+const STATS_EVERY  : float = 3.0     # seconds
 
 
 func _ready() -> void:
@@ -15,6 +16,30 @@ func _ready() -> void:
 	t.autostart = true
 	t.timeout.connect(_status)
 	add_child(t)
+	# Numbers for the "players online" line (served by server/front.py at /stats)
+	var st := Timer.new()
+	st.wait_time = STATS_EVERY
+	st.autostart = true
+	st.timeout.connect(_write_stats)
+	add_child(st)
+	_write_stats()
+
+
+func _write_stats() -> void:
+	var path := OS.get_environment("STATS_FILE")
+	if path == "":
+		path = "/tmp/marriage_stats.json"
+	var players := 0
+	var waiting := 0
+	for code in NetworkManager.tables:
+		var tb = NetworkManager.tables[code]
+		players += tb.lobby.size()
+		if tb.open and not tb.in_game:
+			waiting += tb.lobby.size()
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify({ "players": players, "open_waiting": waiting, "tables": NetworkManager.tables.size() }))
+		f.close()
 
 
 func _status() -> void:

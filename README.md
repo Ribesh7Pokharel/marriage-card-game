@@ -209,7 +209,7 @@ everyone leaves (up to 60 tables per server).
 
 **Quick Play (open tables):** press **Quick Play** to be seated with other
 people online. Open tables have fixed settings (Murder mode, points only — the
-money rate is always 0), 4 seats, and start on their own: 30 s after the first
+money rate is always 0), 5 seats, and start on their own: 30 s after the first
 player sits down, or 4 s after the table fills. Empty seats get CPUs. If the
 game waits on one person for 75 s, a CPU replaces them. The next game starts
 25 s after each score sheet; new players can join in between.

@@ -45,6 +45,9 @@ var _selected_card_ids : Array  = []
 var _cpu_players       : Array  = []
 var _status_tween      : Tween  = null
 var _btn_points        : Button = null
+var _chat_popup        : Control = null   # Quick-chat message picker (open tables)
+var _voice_btn         : Button = null    # Voice chat (friend tables, browser)
+var _voice_popup       : Control = null
 var _btn_menu          : Button = null
 var _last_turn_seen    : int    = -1
 var _ready_sent        : bool   = false
@@ -497,7 +500,20 @@ func _build_extra_buttons() -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN))
 		bar.add_child(fs)
 		bar.move_child(fs, btn_quit.get_index())
-	for b in [btn_hint, _btn_points]:
+	# Quick chat — only at open tables (strangers), preset messages only
+	var chat_btn := Button.new()
+	chat_btn.text = "Chat"
+	chat_btn.tooltip_text = "Send a quick message to the table"
+	chat_btn.visible = NetworkManager.table_open and NetworkManager.is_online()
+	chat_btn.pressed.connect(_toggle_chat_popup)
+	bar.add_child(chat_btn)
+	# Voice chat — friend tables in the browser version
+	_voice_btn = Button.new()
+	_voice_btn.visible = VoiceChat.available() and VoiceChat.supported()
+	_voice_btn.pressed.connect(_toggle_voice_popup)
+	bar.add_child(_voice_btn)
+	_update_voice_button()
+	for b in [btn_hint, _btn_points, chat_btn, _voice_btn]:
 		b.add_theme_font_size_override("font_size", 14)
 		b.custom_minimum_size = Vector2(90, 0)
 		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -543,6 +559,11 @@ func _connect_signals() -> void:
 	GameState.state_synced.connect(_on_state_synced)
 	GameState.seat_became_cpu.connect(_on_seat_became_cpu)
 	NetworkManager.session_changed.connect(_show_session_totals)
+	NetworkManager.chat_received.connect(_show_chat_bubble)
+	VoiceChat.state_changed.connect(func():
+		_update_voice_button()
+		_refresh_opponents())
+	VoiceChat.levels_changed.connect(_update_speaking)
 	NetworkManager.lobby_changed.connect(_update_play_again_button)
 	# Open tables: keep the "next game in Ns" countdown ticking
 	var countdown := Timer.new()
@@ -1413,6 +1434,7 @@ func _refresh_opponents() -> void:
 		if i == GameState.local_player:
 			continue
 		var panel := _make_opponent_panel(i)
+		panel.set_meta("seat", i)
 		opponents_area.add_child(panel)
 
 func _make_opponent_panel(player_index: int) -> PanelContainer:
@@ -1472,6 +1494,12 @@ func _make_opponent_panel(player_index: int) -> PanelContainer:
 		chips.add_child(UIKit.pill("Tunnela ×%d" % p.tunnelas.size(), Color(0.55, 0.15, 0.2), UIKit.CREAM, 11))
 	if not p.is_human:
 		chips.add_child(UIKit.pill("CPU", Color(1, 1, 1, 0.08), UIKit.MINT, 11))
+	var voice_peer := _peer_at_seat(player_index)
+	if voice_peer != 0 and VoiceChat.is_member(voice_peer):
+		var vp := UIKit.pill("Voice", Color(0.15, 0.45, 0.3), UIKit.CREAM, 11)
+		vp.name = "VoicePill"
+		vp.set_meta("peer", voice_peer)
+		chips.add_child(vp)
 	vb.add_child(chips)
 
 	# Sets this player has put on the table (everyone can see them)
@@ -1610,3 +1638,212 @@ func _poplu_label(tiplu: CardData) -> String:
 	var rank : int = tiplu.rank_value + 1
 	if rank >= 14: rank = 1  # King+1 = Ace
 	return CardData.RANK_LABELS[rank as CardData.Rank] + tiplu.suit_symbol()
+
+
+# ══════════════════════════════════════════════════════════
+#  QUICK CHAT (open tables)
+# ══════════════════════════════════════════════════════════
+
+func _toggle_chat_popup() -> void:
+	if _chat_popup and is_instance_valid(_chat_popup):
+		_chat_popup.queue_free()
+		_chat_popup = null
+		return
+	# Full-screen catcher: tap outside the panel to close
+	var catcher := Control.new()
+	catcher.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	catcher.mouse_filter = Control.MOUSE_FILTER_STOP
+	catcher.z_index = 50
+	catcher.gui_input.connect(func(e):
+		if e is InputEventMouseButton and e.pressed:
+			_toggle_chat_popup())
+	$UI.add_child(catcher)
+	_chat_popup = catcher
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UIKit.style_box(Color(0.03, 0.1, 0.06, 0.97), UIKit.GOLD, 2, 16, 14, 12))
+	catcher.add_child(panel)
+	# Just under the top bar, on the right (where the Chat button is)
+	var ins := _safe_insets(get_viewport().get_visible_rect().size)
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	panel.offset_right = -ins.r - 10
+	panel.offset_left = panel.offset_right
+	panel.offset_top = ins.t + 52
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	panel.add_child(vb)
+	var title := UIKit.label("Quick chat", 15, UIKit.GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	vb.add_child(grid)
+	for i in NetworkManager.QUICK_CHAT.size():
+		var b := UIKit.button(NetworkManager.QUICK_CHAT[i], 15)
+		b.custom_minimum_size = Vector2(150, 42)
+		b.pressed.connect(func():
+			NetworkManager.send_chat(i)
+			_toggle_chat_popup())
+		grid.add_child(b)
+	var mute := CheckButton.new()
+	mute.text = "Mute other players' messages"
+	mute.add_theme_font_size_override("font_size", 14)
+	mute.button_pressed = NetworkManager.chat_muted
+	mute.toggled.connect(func(on): NetworkManager.chat_muted = on)
+	vb.add_child(mute)
+
+
+# A speech bubble next to whoever sent the message, gone after a few seconds
+func _show_chat_bubble(seat: int, text: String) -> void:
+	var anchor := Rect2()
+	var below := true
+	if seat == GameState.local_player:
+		var hand : Control = $UI/HandArea
+		anchor = Rect2(hand.global_position + Vector2(hand.size.x * 0.5, 0), Vector2.ZERO)
+		below = false
+	else:
+		for p in opponents_area.get_children():
+			if p.has_meta("seat") and int(p.get_meta("seat")) == seat and not p.is_queued_for_deletion():
+				anchor = p.get_global_rect()
+		if anchor.size == Vector2.ZERO:
+			return
+	var bubble := PanelContainer.new()
+	bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bubble.z_index = 40
+	bubble.add_theme_stylebox_override("panel", UIKit.style_box(Color(0.98, 0.95, 0.86, 0.97), UIKit.GOLD, 2, 14, 14, 8))
+	var l := Label.new()
+	l.text = text
+	l.add_theme_color_override("font_color", Color(0.1, 0.12, 0.1))
+	l.add_theme_font_size_override("font_size", 17)
+	bubble.add_child(l)
+	$UI.add_child(bubble)
+	await get_tree().process_frame
+	if not is_instance_valid(bubble):
+		return
+	var x := anchor.position.x + anchor.size.x * 0.5 - bubble.size.x * 0.5
+	var y := anchor.end.y + 6 if below else anchor.position.y - bubble.size.y - 6
+	var vp := get_viewport().get_visible_rect().size
+	bubble.position = Vector2(clampf(x, 8, vp.x - bubble.size.x - 8), y)
+	bubble.pivot_offset = bubble.size * 0.5
+	bubble.scale = Vector2(0.6, 0.6)
+	var tw := create_tween()
+	tw.tween_property(bubble, "scale", Vector2.ONE, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(3.0)
+	tw.tween_property(bubble, "modulate:a", 0.0, 0.4)
+	tw.tween_callback(bubble.queue_free)
+
+
+# ══════════════════════════════════════════════════════════
+#  VOICE CHAT (friend tables, browser)
+# ══════════════════════════════════════════════════════════
+
+func _peer_at_seat(seat: int) -> int:
+	for id in NetworkManager.lobby:
+		if int(NetworkManager.lobby[id]["seat"]) == seat:
+			return id
+	return 0
+
+
+func _update_voice_button() -> void:
+	if not _voice_btn:
+		return
+	if VoiceChat.joined:
+		_voice_btn.text = "Muted" if VoiceChat.muted else "Mic on"
+	elif VoiceChat.asking:
+		_voice_btn.text = "Voice..."
+	else:
+		_voice_btn.text = "Voice"
+	_voice_btn.add_theme_color_override("font_color",
+		UIKit.GOLD if VoiceChat.joined and not VoiceChat.muted else UIKit.CREAM)
+	if _voice_popup and is_instance_valid(_voice_popup):
+		_toggle_voice_popup()   # Rebuild with the new state
+		_toggle_voice_popup()
+
+
+# The "Voice" pills on opponents light up while that person talks
+func _update_speaking() -> void:
+	for pill in find_children("VoicePill", "", true, false):
+		var talking := VoiceChat.is_speaking(int(pill.get_meta("peer", 0)))
+		pill.modulate = Color(1.6, 1.6, 1.0) if talking else Color.WHITE
+	if _voice_popup and is_instance_valid(_voice_popup):
+		for dot in _voice_popup.find_children("Dot*", "Label", true, false):
+			dot.modulate.a = 1.0 if VoiceChat.is_speaking(int(dot.get_meta("peer", 0))) else 0.2
+
+
+func _toggle_voice_popup() -> void:
+	if _voice_popup and is_instance_valid(_voice_popup):
+		_voice_popup.queue_free()
+		_voice_popup = null
+		return
+	var catcher := Control.new()
+	catcher.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	catcher.mouse_filter = Control.MOUSE_FILTER_STOP
+	catcher.z_index = 50
+	catcher.gui_input.connect(func(e):
+		if e is InputEventMouseButton and e.pressed:
+			_toggle_voice_popup())
+	$UI.add_child(catcher)
+	_voice_popup = catcher
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UIKit.style_box(Color(0.03, 0.1, 0.06, 0.97), UIKit.GOLD, 2, 16, 14, 12))
+	panel.custom_minimum_size = Vector2(340, 0)
+	catcher.add_child(panel)
+	var ins := _safe_insets(get_viewport().get_visible_rect().size)
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	panel.offset_right = -ins.r - 10
+	panel.offset_left = panel.offset_right
+	panel.offset_top = ins.t + 52
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	panel.add_child(vb)
+	var title := UIKit.label("Voice chat", 15, UIKit.GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+
+	if VoiceChat.joined:
+		for id in VoiceChat.members:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 8)
+			var dot := UIKit.label("●", 16, Color(0.4, 1, 0.55))
+			dot.name = "Dot%d" % id
+			dot.set_meta("peer", id)
+			dot.modulate.a = 0.2
+			dot.autowrap_mode = TextServer.AUTOWRAP_OFF
+			row.add_child(dot)
+			var who : String = NetworkManager.lobby.get(id, {}).get("name", "Player")
+			if id == NetworkManager.my_peer_id():
+				who += " (you)" + ("  — muted" if VoiceChat.muted else "")
+			var name_lbl := UIKit.label(who, 15)
+			name_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+			row.add_child(name_lbl)
+			vb.add_child(row)
+		var btns := HBoxContainer.new()
+		btns.add_theme_constant_override("separation", 8)
+		vb.add_child(btns)
+		var mute := UIKit.button("Unmute" if VoiceChat.muted else "Mute", 15)
+		mute.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mute.pressed.connect(func(): VoiceChat.set_muted(not VoiceChat.muted))
+		btns.add_child(mute)
+		var leave := UIKit.button("Leave voice", 15)
+		leave.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		leave.pressed.connect(VoiceChat.turn_off)
+		btns.add_child(leave)
+	else:
+		var msg := VoiceChat.error
+		if msg == "":
+			msg = "Waiting for your microphone — tap Allow in your browser." if VoiceChat.asking \
+				else "Talk with the players at this table. Your browser will ask to use your microphone. Only players who also turn voice on can hear you."
+		var l := UIKit.label(msg, 13, Color(1, 1, 1, 0.8))
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(310, 0)
+		vb.add_child(l)
+		if not VoiceChat.asking:
+			var on := UIKit.button("Turn on voice", 16)
+			on.add_theme_color_override("font_color", UIKit.GOLD)
+			on.pressed.connect(VoiceChat.turn_on)
+			vb.add_child(on)

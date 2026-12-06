@@ -213,6 +213,16 @@ money rate is always 0), 5 seats, and start on their own: 30 s after the first
 player sits down, or 4 s after the table fills. Empty seats get CPUs. If the
 game waits on one person for 75 s, a CPU replaces them. The next game starts
 25 s after each score sheet; new players can join in between.
+Open tables have **quick chat**: preset messages only (no free typing with
+strangers), at most one every 2.5 s per player, with a Mute switch.
+
+**Voice chat (friend tables, browser version):** each player chooses on the
+table page whether to turn voice on; the browser then asks for microphone
+permission. Audio goes directly between players' browsers (WebRTC); the server
+only passes the short connection messages between players at the same table who
+turned voice on. Not available at open tables or in the Android/Mac/Windows apps.
+If some players can't connect (strict mobile networks), add a TURN relay server
+to `ICE_SERVERS` in `scripts/network/VoiceChat.gd`.
 
 **Game log:** finished online games are saved on each player's device
 (History on the main menu) and deleted after 30 days.

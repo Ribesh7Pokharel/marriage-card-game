@@ -280,7 +280,8 @@ func end_tunnela_window() -> void:
 		p.tunnelas_declared = true
 	_set_phase(Phase.DRAW)
 	emit_signal("turn_changed", current_player)
-	_status("Play begins! %s draws first." % players[current_player].player_name)
+	var first_name : String = players[current_player].player_name
+	_status("Play begins! %s %s first." % [first_name, "draw" if first_name == "You" else "draws"])
 
 
 # ══════════════════════════════════════════════════════════

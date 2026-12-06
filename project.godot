@@ -29,6 +29,7 @@ GameState="*res://scripts/core/GameState.gd"
 NetworkManager="*res://scripts/network/NetworkManager.gd"
 ScreenGuard="*res://scripts/ui/ScreenGuard.gd"
 GameHistory="*res://scripts/core/GameHistory.gd"
+VoiceChat="*res://scripts/network/VoiceChat.gd"
 
 [display]
 

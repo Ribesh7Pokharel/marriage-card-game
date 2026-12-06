@@ -32,6 +32,7 @@ signal connection_failed(reason: String)
 signal joined_lobby
 signal connect_progress(message: String)   # "Waking the server up…" while retrying
 signal session_changed   # Running totals at my table were updated
+signal chat_received(seat: int, text: String)   # Quick chat at an open table
 
 const DEFAULT_PORT : int = 7777
 const GAME_SCENE   : String = "res://scenes/screens/GameScene.tscn"
@@ -49,6 +50,12 @@ const OPEN_FIRST_WAIT : float = 30.0   # Seconds to wait for others before the f
 const OPEN_FULL_WAIT  : float = 4.0    # Table filled up → start almost straight away
 const OPEN_NEXT_WAIT  : float = 25.0   # Time on the score sheet before the next game
 const AWAY_LIMIT      : float = 75.0   # A player who doesn't act this long is replaced by a CPU
+# Quick chat at open tables: preset messages only (no free typing with strangers)
+const QUICK_CHAT : Array[String] = [
+	"Namaste!", "Good luck!", "Nice move!", "Well played!", "Ramro khel!",
+	"Oops!", "Thanks!", "Hurry up, please", "Good game!", "One more?", "Sorry, gotta go",
+]
+const CHAT_GAP_MS : int = 2500   # One message every 2.5 s per player at most
 const OPEN_CONFIG : Dictionary = { "game_mode": "murder", "rate_per_point": 0, "cpu_difficulty": 1 }
 
 # Actions a client is allowed to ask the host to perform
@@ -77,6 +84,7 @@ class Table:
 	var start_at   : int = 0          # Open table: msec when the next game starts (0 = no countdown)
 	var waiting_on : String = ""      # Open table: who the game is waiting for...
 	var waiting_since : int = 0       # ...and since when (msec)
+	var voice      : Dictionary = {}  # peer_id -> true: in the table's voice chat
 
 
 # ── What THIS player sees (their own table) ─────────────
@@ -94,6 +102,8 @@ var server_address : String = ""  # What the player typed (for invite links)
 var session_totals : Array = []
 var table_open : bool = false     # Is my table an open (Quick Play) table?
 var start_deadline : int = 0      # Open table: msec (local clock) when the next game starts
+var chat_muted : bool = false     # Hide other players' quick-chat messages
+var _last_chat : Dictionary = {}  # Host: peer_id -> msec of their last message
 
 # ── Host side ───────────────────────────────────────────
 var is_dedicated_server : bool = false
@@ -303,6 +313,7 @@ func leave(reason: String = "") -> void:
 	leader_id = 0
 	table_code = ""
 	session_totals = []
+	VoiceChat.reset()
 	table_open = false
 	start_deadline = 0
 	GameState.is_multiplayer = false
@@ -365,6 +376,9 @@ func _on_peer_disconnected(id: int) -> void:
 		return
 	var t : Table = tables.get(peer_table[id])
 	peer_table.erase(id)
+	_last_chat.erase(id)
+	if t != null:
+		t.voice.erase(id)
 	if t == null or not t.lobby.has(id):
 		return
 	var seat : int = t.lobby[id]["seat"]
@@ -633,6 +647,40 @@ func _check_away(t: Table, now: int) -> void:
 			_kick_later(id)
 
 
+# ── QUICK CHAT (open tables) ────────────────────────────
+func send_chat(index: int) -> void:
+	if is_client() and table_open:
+		_req_chat.rpc_id(1, index)
+
+
+@rpc("any_peer", "reliable")
+func _req_chat(index: int) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	var t := _table_of(id)
+	if not is_host() or t == null or not t.open or not t.lobby.has(id):
+		return
+	if index < 0 or index >= QUICK_CHAT.size():
+		return
+	var now := Time.get_ticks_msec()
+	if now - int(_last_chat.get(id, -CHAT_GAP_MS)) < CHAT_GAP_MS:
+		return   # Too fast — ignore (stops spamming)
+	_last_chat[id] = now
+	var seat : int = t.lobby[id]["seat"]
+	for pid in t.lobby:
+		if pid != 1:
+			_chat.rpc_id(pid, seat, index)
+
+
+@rpc("authority", "reliable")
+func _chat(seat: int, index: int) -> void:
+	if index < 0 or index >= QUICK_CHAT.size():
+		return
+	var mine := lobby.has(my_peer_id()) and int(lobby[my_peer_id()]["seat"]) == seat
+	if chat_muted and not mine:
+		return
+	chat_received.emit(seat, QUICK_CHAT[index])
+
+
 @rpc("authority", "reliable")
 func _away(reason: String) -> void:
 	leave(reason)
@@ -759,6 +807,7 @@ func _send_lobby(t: Table) -> void:
 			_apply_lobby(list, t.seat_count, t.config, t.leader_id, false, t.code, extra)
 		else:
 			_lobby_update.rpc_id(id, list, t.seat_count, t.config, t.leader_id, is_dedicated_server, t.code, extra)
+	VoiceChat.send_members(t)
 
 
 @rpc("authority", "reliable")

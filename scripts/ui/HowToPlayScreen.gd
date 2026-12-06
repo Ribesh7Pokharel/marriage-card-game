@@ -47,7 +47,8 @@ func _text() -> String:
 	t += "• The game starts by itself after a short countdown (or sooner when the table fills up). Empty seats are played by CPUs.\n"
 	t += "• Open tables are [b]points only — no money[/b], with fixed settings (Murder mode).\n"
 	t += "• If you don't play for about a minute, a CPU takes your seat so the others aren't kept waiting.\n"
-	t += "• After each game the next one starts automatically — press Menu to leave.\n\n"
+	t += "• After each game the next one starts automatically — press Menu to leave.\n"
+	t += "• [b]Chat[/b] (top right) sends a quick message like \"Good luck!\" — it pops up next to your name for everyone. Turn on [b]Mute[/b] there to hide other players' messages.\n\n"
 
 	t += "[b][color=#f5a623]Playing online with friends[/color][/b]\n"
 	t += "• [b]Start a table:[/b] Play Online → type your name, leave the table code empty and press [b]Start a new table[/b]. You get a 4-letter code like [b]K7QM[/b] — press [b]Copy invite[/b] and send it to your friends.\n"
@@ -55,4 +56,5 @@ func _text() -> String:
 	t += "• The person who starts the table is its [b]leader[/b]: they choose the seats and settings and press [b]Start Game[/b]. Empty seats are played by CPUs.\n"
 	t += "• [b]Same Wi-Fi with the app:[/b] one person presses [b]Host a table[/b] in the Android, Mac or Windows app; others type the address shown in their lobby.\n"
 	t += "• If someone disconnects, a CPU takes over their seat so the game can finish.\n"
+	t += "• [b]Voice chat[/b] (friend tables, in the browser): on the table page choose [b]Turn on voice[/b] or [b]No thanks[/b]. Your browser asks to use your microphone — tap Allow. Only players at your table who also turned voice on can hear you. In the game, the [b]Mic on[/b] button (top right) lets you mute or leave voice; a player's [b]Voice[/b] tag lights up while they talk.\n"
 	return t

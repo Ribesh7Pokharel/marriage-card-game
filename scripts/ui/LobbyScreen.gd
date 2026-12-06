@@ -31,6 +31,8 @@ var _subtitle    : Label
 var _quick_btn   : Button
 var _open_note   : Label
 var _online_lbl  : Label
+var _title       : Label
+var _voice_box   : PanelContainer
 var _stats_req   : HTTPRequest
 var _stats_busy  : bool = false
 const STATS_EVERY : float = 15.0
@@ -47,7 +49,8 @@ func _ready() -> void:
 	var outer := VBoxContainer.new()
 	outer.add_theme_constant_override("separation", 18)
 	center.add_child(outer)
-	outer.add_child(UIKit.title("Play Online", 56))
+	_title = UIKit.title("Play Online", 56)
+	outer.add_child(_title)
 	var sub := UIKit.label("Quick Play with anyone online, or start a table for your friends", 15, UIKit.MINT)
 	_subtitle = sub
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -154,6 +157,12 @@ func _ready() -> void:
 	_code_box.hide()
 	_lobby_box.add_child(_code_box)
 
+	# Voice chat: every player decides for themselves (friend tables, browser)
+	_voice_box = PanelContainer.new()
+	_voice_box.add_theme_stylebox_override("panel", UIKit.style_box(Color(0.1, 0.2, 0.13, 0.9), Color(0.55, 0.85, 0.65, 0.5), 1, 12, 14, 8))
+	_voice_box.hide()
+	_lobby_box.add_child(_voice_box)
+
 	_info_label = UIKit.label("", 15, UIKit.MINT)
 	_info_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lobby_box.add_child(_info_label)
@@ -213,6 +222,7 @@ func _ready() -> void:
 	NetworkManager.joined_lobby.connect(_refresh)
 	NetworkManager.connection_failed.connect(_on_failed)
 	NetworkManager.connect_progress.connect(func(msg): _info_label.text = msg)
+	VoiceChat.state_changed.connect(_refresh)
 
 	_stats_req = HTTPRequest.new()
 	_stats_req.timeout = 70.0   # A sleeping free server can take a minute to wake
@@ -358,6 +368,7 @@ func _show_lobby_view(on: bool) -> void:
 	_lobby_box.visible = on
 	_back_btn.visible = not on
 	_subtitle.visible = not on
+	_title.visible = not on   # The big table code is the heading in the lobby
 	if on:
 		_online_lbl.hide()
 	else:
@@ -399,8 +410,12 @@ func _refresh() -> void:
 		for id in NetworkManager.lobby:
 			if NetworkManager.lobby[id]["seat"] == s and id == NetworkManager.my_peer_id():
 				me = true
+		for id in NetworkManager.lobby:
+			if NetworkManager.lobby[id]["seat"] == s and VoiceChat.is_member(id):
+				txt += "   · in voice"
 		var l := UIKit.label(txt + ("   ← you" if me else ""), 16, UIKit.GOLD if me else Color.WHITE)
 		_seats_list.add_child(l)
+	_refresh_voice()
 
 	_settings_lbl.text = GameConfig.settings_summary()
 	if NetworkManager.table_open:
@@ -455,3 +470,68 @@ func _param_from_page_link(key: String) -> String:
 func _set_error(msg: String) -> void:
 	_error_label.text = msg
 	_error_label.visible = msg != ""
+
+
+# ── VOICE CHAT CHOICE ───────────────────────────────────
+func _refresh_voice() -> void:
+	for c in _voice_box.get_children():
+		c.queue_free()
+	if not VoiceChat.available():
+		_voice_box.hide()
+		return
+	_voice_box.show()
+	# Said yes earlier (e.g. at another table) → join this table's voice too
+	if VoiceChat.supported() and VoiceChat.choice == "yes" and not VoiceChat.joined \
+			and not VoiceChat.asking and VoiceChat.error == "":
+		VoiceChat.turn_on.call_deferred()
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	_voice_box.add_child(vb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	vb.add_child(row)
+	var head := UIKit.label("", 15, UIKit.CREAM)
+	head.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(head)
+	var note := UIKit.label("", 12, Color(1, 1, 1, 0.65))
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(note)
+
+	if not VoiceChat.supported():
+		head.text = "Voice chat"
+		note.text = "Voice chat works in the browser version of the game (itch.io page)."
+		return
+	if VoiceChat.joined:
+		var n := VoiceChat.members.size()
+		head.text = "Voice on%s  ·  %d in voice" % ["  (muted)" if VoiceChat.muted else "", n]
+		row.add_child(_voice_btn("Unmute" if VoiceChat.muted else "Mute", func(): VoiceChat.set_muted(not VoiceChat.muted)))
+		row.add_child(_voice_btn("Leave voice", VoiceChat.turn_off))
+		note.text = "Only players at this table who turned voice on can hear you."
+	elif VoiceChat.asking:
+		head.text = "Waiting for your microphone..."
+		note.text = "Your browser is asking to use the microphone — tap Allow."
+		row.add_child(_voice_btn("Cancel", VoiceChat.turn_off))
+	elif VoiceChat.error != "":
+		head.text = "Voice chat didn't start"
+		note.text = VoiceChat.error
+		row.add_child(_voice_btn("Try again", VoiceChat.turn_on))
+		row.add_child(_voice_btn("No thanks", VoiceChat.turn_off))
+	elif VoiceChat.choice == "no":
+		head.text = "Voice chat is off"
+		note.text = "Others at the table can't hear you, and you can't hear them."
+		row.add_child(_voice_btn("Turn on voice", VoiceChat.turn_on))
+	else:
+		head.text = "Talk with your table while you play?"
+		note.text = "Voice chat uses your microphone — your browser will ask for permission. Only players at this table who also turn it on can hear you. You can mute or leave any time."
+		row.add_child(_voice_btn("Turn on voice", VoiceChat.turn_on, true))
+		row.add_child(_voice_btn("No thanks", VoiceChat.turn_off))
+
+
+func _voice_btn(text: String, cb: Callable, gold: bool = false) -> Button:
+	var b := UIKit.button(text, 14)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if gold:
+		b.add_theme_color_override("font_color", UIKit.GOLD)
+	b.pressed.connect(cb)
+	return b

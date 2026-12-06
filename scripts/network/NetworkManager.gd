@@ -11,6 +11,11 @@ extends Node
 #  friend's table, or leave the code empty to start a new one.
 #  The first player at a table is its LEADER (settings + Start).
 #
+#  OPEN TABLES (Quick Play): anyone can be seated with strangers.
+#  They have fixed settings (points only, never money), start on
+#  their own after a short countdown with CPUs in empty seats, and
+#  players who stop playing are replaced by a CPU.
+#
 #  Two ways to run tables:
 #  • Dedicated server (Render / tools/host_online.sh): headless,
 #    no player of its own, any number of tables.
@@ -36,6 +41,15 @@ const MAX_TABLES   : int = 60         # Safety limit for a small free server
 const CODE_CHARS   : String = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # No 0/O, 1/I/L
 const CODE_LENGTH  : int = 4
 const HOME_CODE    : String = "HOME"  # The single table of a player host
+const QUICK_CODE   : String = "*"     # "Seat me at any open table"
+
+# Open tables (Quick Play)
+const OPEN_SEATS      : int   = 4
+const OPEN_FIRST_WAIT : float = 30.0   # Seconds to wait for others before the first game
+const OPEN_FULL_WAIT  : float = 4.0    # Table filled up → start almost straight away
+const OPEN_NEXT_WAIT  : float = 25.0   # Time on the score sheet before the next game
+const AWAY_LIMIT      : float = 75.0   # A player who doesn't act this long is replaced by a CPU
+const OPEN_CONFIG : Dictionary = { "game_mode": "murder", "rate_per_point": 0, "cpu_difficulty": 1 }
 
 # Actions a client is allowed to ask the host to perform
 const ALLOWED_ACTIONS : Array[String] = [
@@ -59,6 +73,10 @@ class Table:
 	var queued     : bool = false     # A snapshot broadcast is pending
 	var session    : Dictionary = {}  # name -> {games, net, money}: running totals at this table
 	var conns      : Array = []       # [signal, callable] to undo on close
+	var open       : bool = false     # Open table (Quick Play) — strangers welcome
+	var start_at   : int = 0          # Open table: msec when the next game starts (0 = no countdown)
+	var waiting_on : String = ""      # Open table: who the game is waiting for...
+	var waiting_since : int = 0       # ...and since when (msec)
 
 
 # ── What THIS player sees (their own table) ─────────────
@@ -74,6 +92,8 @@ var lobby      : Dictionary = {}  # peer_id -> {name, seat} at my table
 var server_address : String = ""  # What the player typed (for invite links)
 # Running totals at my table since it was created: [{name, games, net, money}]
 var session_totals : Array = []
+var table_open : bool = false     # Is my table an open (Quick Play) table?
+var start_deadline : int = 0      # Open table: msec (local clock) when the next game starts
 
 # ── Host side ───────────────────────────────────────────
 var is_dedicated_server : bool = false
@@ -130,6 +150,13 @@ func can_manage() -> bool:
 		return true
 	# Only once we're really in the lobby (while connecting, both ids are 0)
 	return is_client() and leader_id != 0 and lobby.has(my_peer_id()) and leader_id == my_peer_id()
+
+# Open table: whole seconds until the next game starts (-1 = no countdown)
+func seconds_to_start() -> int:
+	if start_deadline == 0:
+		return -1
+	return maxi(0, ceili((start_deadline - Time.get_ticks_msec()) / 1000.0))
+
 
 func can_host_here() -> bool:
 	return not OS.has_feature("web")   # Browsers can't open a server
@@ -188,6 +215,11 @@ func _start_dedicated_server() -> void:
 	get_tree().current_scene = server
 	if old:
 		old.queue_free()
+	var tick := Timer.new()
+	tick.wait_time = 1.0
+	tick.autostart = true
+	tick.timeout.connect(_open_tables_tick)
+	add_child(tick)
 	print("[Server] Marriage server listening on port %d (WebSocket, multi-table)" % server_port)
 
 
@@ -202,7 +234,7 @@ func join_game(address: String, player_name: String, code: String = "", port: in
 		return "Type the server address first."
 	server_address = address.strip_edges()
 	_join_url = url
-	_join_code = clean_code(code)
+	_join_code = QUICK_CODE if code == QUICK_CODE else clean_code(code)
 	_join_attempts = 0
 	return _try_connect()
 
@@ -261,6 +293,8 @@ func leave(reason: String = "") -> void:
 	leader_id = 0
 	table_code = ""
 	session_totals = []
+	table_open = false
+	start_deadline = 0
 	GameState.is_multiplayer = false
 	if reason != "":
 		last_error = reason
@@ -352,10 +386,14 @@ func _new_code() -> String:
 	return ""
 
 
-func _create_table() -> Table:
+func _create_table(open: bool = false) -> Table:
 	var t := Table.new()
 	t.code = _new_code()
 	t.config = GameConfig.to_dict()
+	t.open = open
+	if open:
+		t.config = OPEN_CONFIG.duplicate()
+		t.seat_count = OPEN_SEATS
 	t.holder = Node.new()
 	t.holder.name = "Table_" + t.code
 	var deck : Node = load("res://scripts/core/DeckManager.gd").new()
@@ -369,7 +407,7 @@ func _create_table() -> Table:
 	t.gs = gs
 	tables[t.code] = t
 	_hook_table(t)
-	print("[Server] Table %s created (%d tables)" % [t.code, tables.size()])
+	print("[Server] %s %s created (%d tables)" % ["Open table" if open else "Table", t.code, tables.size()])
 	return t
 
 
@@ -428,6 +466,12 @@ func _on_table_game_won(_winner: int, scores: Array, t: Table) -> void:
 			_apply_session(list)
 		else:
 			_session_update.rpc_id(id, list)
+	# Between games anyone with the code (or Quick Play) can sit down
+	t.in_game = false
+	t.waiting_on = ""
+	if t.open:
+		t.start_at = Time.get_ticks_msec() + int(OPEN_NEXT_WAIT * 1000)
+	_send_lobby(t)
 
 
 @rpc("authority", "reliable")
@@ -450,9 +494,16 @@ func _register(player_name: String, code: String) -> void:
 		return
 	var id := multiplayer.get_remote_sender_id()
 	var t : Table = null
-	code = clean_code(code)
+	code = QUICK_CODE if code == QUICK_CODE else clean_code(code)
 	if not is_dedicated_server:
 		t = tables.get(HOME_CODE)          # A player host has one table — no code needed
+	elif code == QUICK_CODE:
+		t = _find_open_table()
+		if t == null:
+			if tables.size() >= MAX_TABLES:
+				_reject(id, "The server is full right now — try again in a bit.")
+				return
+			t = _create_table(true)
 	elif code == "":
 		if tables.size() >= MAX_TABLES:
 			_reject(id, "The server is full right now — try again in a bit.")
@@ -473,12 +524,109 @@ func _register(player_name: String, code: String) -> void:
 	if seat < 0:
 		_reject(id, "Table %s is full." % t.code)
 		return
-	t.lobby[id] = { "name": _clean_name(player_name), "seat": seat }
+	t.lobby[id] = { "name": _unique_name(t, _clean_name(player_name)), "seat": seat }
 	peer_table[id] = t.code
 	if is_dedicated_server:
 		print("[Server] %s joined table %s (seat %d)" % [t.lobby[id]["name"], t.code, seat + 1])
 	_pick_leader(t)
+	if t.open:
+		_schedule_open_start(t)
 	_send_lobby(t)
+
+
+# Two players can't share a name at one table (the score sheet would be confusing)
+func _unique_name(t: Table, n: String) -> String:
+	var taken := {}
+	for pid in t.lobby:
+		taken[t.lobby[pid]["name"]] = true
+	if not taken.has(n):
+		return n
+	for i in range(2, 10):
+		var c := "%s %d" % [n.substr(0, 13), i]
+		if not taken.has(c):
+			return c
+	return n
+
+
+# ── OPEN TABLES (dedicated server) ──────────────────────
+# The open table with the most people that still has a free seat
+func _find_open_table() -> Table:
+	var best : Table = null
+	for code in tables:
+		var t : Table = tables[code]
+		if not t.open or t.in_game or _free_seat(t) < 0:
+			continue
+		if best == null or t.lobby.size() > best.lobby.size():
+			best = t
+	return best
+
+
+func _schedule_open_start(t: Table) -> void:
+	if t.in_game:
+		return
+	var now := Time.get_ticks_msec()
+	if t.start_at == 0:
+		t.start_at = now + int(OPEN_FIRST_WAIT * 1000)
+	if _free_seat(t) < 0:
+		t.start_at = mini(t.start_at, now + int(OPEN_FULL_WAIT * 1000))
+
+
+func _open_tables_tick() -> void:
+	var now := Time.get_ticks_msec()
+	for code in tables.keys():
+		var t : Table = tables.get(code)
+		if t == null or not t.open or t.lobby.is_empty():
+			continue
+		if not t.in_game:
+			if t.start_at > 0 and now >= t.start_at:
+				t.start_at = 0
+				_start_table(t)
+		else:
+			_check_away(t, now)
+
+
+# Who is the game waiting for right now? (people only — CPUs never stall)
+func _awaited_seats(t: Table) -> Array:
+	var gs := t.gs
+	var out : Array = []
+	match gs.phase:
+		GameState.Phase.TUNNELA_WINDOW:
+			for s in gs.human_seats:
+				if s < gs.players.size() and not gs.players[s].tunnelas_declared:
+					out.append(s)
+		GameState.Phase.DRAW, GameState.Phase.PLAY:
+			if gs.human_seats.has(gs.current_player):
+				out.append(gs.current_player)
+		GameState.Phase.CUT_WINDOW:
+			if gs.human_seats.has(gs.cutter_index):
+				out.append(gs.cutter_index)
+	return out
+
+
+# Strangers can't hold a table hostage: if nobody acts for AWAY_LIMIT
+# seconds, the players being waited on are replaced by CPUs.
+func _check_away(t: Table, now: int) -> void:
+	var seats := _awaited_seats(t)
+	var key := "%d:%d:%s" % [t.gs.phase, t.gs.current_player, str(seats)]
+	if key != t.waiting_on:
+		t.waiting_on = key
+		t.waiting_since = now
+		return
+	if seats.is_empty() or now - t.waiting_since < int(AWAY_LIMIT * 1000):
+		return
+	t.waiting_on = ""
+	for seat in seats:
+		var id := _peer_for_seat(t, seat)
+		if id > 1:
+			print("[Server] %s was away too long at table %s" % [t.lobby[id]["name"], t.code])
+			_away.rpc_id(id, "You were away too long, so a CPU took your seat. Tap Quick Play to join another table.")
+			_kick_later(id)
+
+
+@rpc("authority", "reliable")
+func _away(reason: String) -> void:
+	leave(reason)
+	get_tree().change_scene_to_file(MENU_SCENE)
 
 
 func _reject(id: int, reason: String) -> void:
@@ -543,7 +691,7 @@ func set_seat_count(n: int) -> void:
 
 
 func _set_seat_count(t: Table, n: int) -> void:
-	if t.in_game:
+	if t.in_game or t.open:
 		return
 	t.seat_count = clampi(n, max(GameConfig.MIN_PLAYERS, t.lobby.size()), GameConfig.MAX_PLAYERS)
 	_repack_seats(t)
@@ -573,7 +721,7 @@ func _req_seat_count(n: int) -> void:
 func _req_settings(cfg: Dictionary) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	var t := _table_of(id)
-	if is_host() and t and id == t.leader_id:
+	if is_host() and t and id == t.leader_id and not t.open:
 		for k in ["game_mode", "rate_per_point", "cpu_difficulty"]:
 			if cfg.has(k):
 				t.config[k] = cfg[k]
@@ -592,20 +740,26 @@ func _send_lobby(t: Table) -> void:
 	var list : Array = []
 	for id in t.lobby:
 		list.append([id, t.lobby[id]["name"], t.lobby[id]["seat"]])
+	var extra := { "open": t.open, "starts_in": 0.0 }
+	if t.open and t.start_at > 0 and not t.in_game:
+		extra["starts_in"] = maxf(0.0, (t.start_at - Time.get_ticks_msec()) / 1000.0)
 	for id in t.lobby:
 		if id == 1:
 			# The player host's own screen
-			_apply_lobby(list, t.seat_count, t.config, t.leader_id, false, t.code)
+			_apply_lobby(list, t.seat_count, t.config, t.leader_id, false, t.code, extra)
 		else:
-			_lobby_update.rpc_id(id, list, t.seat_count, t.config, t.leader_id, is_dedicated_server, t.code)
+			_lobby_update.rpc_id(id, list, t.seat_count, t.config, t.leader_id, is_dedicated_server, t.code, extra)
 
 
 @rpc("authority", "reliable")
-func _lobby_update(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String) -> void:
-	_apply_lobby(list, seats, cfg, leader, is_ded, code)
+func _lobby_update(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String, extra: Dictionary) -> void:
+	_apply_lobby(list, seats, cfg, leader, is_ded, code, extra)
 
 
-func _apply_lobby(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String) -> void:
+func _apply_lobby(list: Array, seats: int, cfg: Dictionary, leader: int, is_ded: bool, code: String, extra: Dictionary = {}) -> void:
+	table_open = bool(extra.get("open", false))
+	var wait : float = float(extra.get("starts_in", 0.0))
+	start_deadline = Time.get_ticks_msec() + int(wait * 1000) if wait > 0.0 else 0
 	var was_empty := lobby.is_empty()
 	lobby = {}
 	for e in list:
@@ -655,8 +809,10 @@ func start_online_game() -> void:
 
 
 func _start_table(t: Table) -> void:
-	if t.lobby.is_empty():
+	if t.lobby.is_empty() or t.in_game:
 		return
+	t.start_at = 0
+	t.waiting_on = ""
 	var names  : Array = []
 	var humans : Array = []
 	var seat_map : Dictionary = {}

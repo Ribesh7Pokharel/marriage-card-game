@@ -42,6 +42,13 @@ func _text() -> String:
 	t += "[b][color=#f5a623]End of the game[/color][/b]\n"
 	t += "• The score sheet shows every player's Maal item by item, the Maal balance, the game bonus and the final amount to pay or receive — with the maths written out, so nobody has to argue.\n\n"
 
+	t += "[b][color=#f5a623]Quick Play (open tables)[/color][/b]\n"
+	t += "• Play Online → type your name → [b]Quick Play[/b]. You're seated at an open table with other people online.\n"
+	t += "• The game starts by itself after a short countdown (or sooner when the table fills up). Empty seats are played by CPUs.\n"
+	t += "• Open tables are [b]points only — no money[/b], with fixed settings (Murder mode).\n"
+	t += "• If you don't play for about a minute, a CPU takes your seat so the others aren't kept waiting.\n"
+	t += "• After each game the next one starts automatically — press Menu to leave.\n\n"
+
 	t += "[b][color=#f5a623]Playing online with friends[/color][/b]\n"
 	t += "• [b]Start a table:[/b] Play Online → type your name, leave the table code empty and press [b]Start a new table[/b]. You get a 4-letter code like [b]K7QM[/b] — press [b]Copy invite[/b] and send it to your friends.\n"
 	t += "• [b]Join a friend:[/b] Play Online → type your name and their code, then press [b]Join table[/b]. Many groups can play at the same time, each at their own table.\n"

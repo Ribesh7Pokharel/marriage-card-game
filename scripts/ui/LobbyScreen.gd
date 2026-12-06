@@ -28,6 +28,8 @@ var _code_box    : HBoxContainer
 var _code_label  : Label
 var _back_btn    : Button
 var _subtitle    : Label
+var _quick_btn   : Button
+var _open_note   : Label
 
 
 func _ready() -> void:
@@ -42,7 +44,7 @@ func _ready() -> void:
 	outer.add_theme_constant_override("separation", 18)
 	center.add_child(outer)
 	outer.add_child(UIKit.title("Play Online", 56))
-	var sub := UIKit.label("Start a table and share its code, or join a friend's table", 15, UIKit.MINT)
+	var sub := UIKit.label("Quick Play with anyone online, or start a table for your friends", 15, UIKit.MINT)
 	_subtitle = sub
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	outer.add_child(sub)
@@ -68,6 +70,19 @@ func _ready() -> void:
 	_name_edit.placeholder_text = "e.g. Ribesh"
 	_name_edit.max_length = 16
 	_connect_box.add_child(_name_edit)
+
+	# Quick Play: sit down with anyone who's online
+	_quick_btn = UIKit.button("Quick Play  —  join an open table", 19)
+	_quick_btn.custom_minimum_size.y = 52
+	_quick_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	_quick_btn.pressed.connect(_on_quick_play)
+	_connect_box.add_child(_quick_btn)
+	var quick_note := UIKit.label("Play with other people online. Points only — no money. CPUs fill empty seats.", 12, Color(1, 1, 1, 0.6))
+	quick_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_connect_box.add_child(quick_note)
+	var friends_lbl := UIKit.label("— or play with friends —", 13, UIKit.MINT)
+	friends_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_connect_box.add_child(friends_lbl)
 
 	_connect_box.add_child(UIKit.label("Table code  (leave empty to start a new table)", 14, UIKit.MINT))
 	_code_edit = LineEdit.new()
@@ -138,6 +153,11 @@ func _ready() -> void:
 	_lobby_box.add_child(seats_panel)
 	_seats_list = VBoxContainer.new()
 	seats_panel.add_child(_seats_list)
+
+	_open_note = UIKit.label("Open table: points only — no money. Players who stop playing are replaced by a CPU.", 12, Color(1, 1, 1, 0.6))
+	_open_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_open_note.hide()
+	_lobby_box.add_child(_open_note)
 
 	_settings_lbl = UIKit.label("", 13, Color(1, 1, 1, 0.7))
 	_settings_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -222,6 +242,39 @@ func _on_host() -> void:
 	_refresh()
 
 
+func _on_quick_play() -> void:
+	_set_error("")
+	if _ip_edit.text.strip_edges() == "":
+		_ip_edit.text = GameConfig.DEFAULT_SERVER
+	var err := NetworkManager.join_game(_ip_edit.text, _name_edit.text, NetworkManager.QUICK_CODE)
+	if err != "":
+		_set_error(err)
+		return
+	_show_lobby_view(true)
+	_host_tools.hide()
+	_code_box.hide()
+	_open_note.hide()
+	_seats_list.get_parent().hide()
+	_info_label.text = "Finding an open table..."
+
+
+# Open tables count down to the next game
+func _process(_delta: float) -> void:
+	if _lobby_box.visible and NetworkManager.table_open and NetworkManager.is_online():
+		_info_label.text = _open_info()
+
+
+func _open_info() -> String:
+	var secs := NetworkManager.seconds_to_start()
+	var people := NetworkManager.lobby.size()
+	var who := "Just you so far" if people == 1 else "%d people here" % people
+	if secs < 0:
+		return "Open table — %s. Waiting to start..." % who
+	if secs == 0:
+		return "Open table — starting now!"
+	return "Open table — %s. The game starts in %ds; empty seats get CPUs." % [who, secs]
+
+
 func _on_join() -> void:
 	_set_error("")
 	if _ip_edit.text.strip_edges() == "":
@@ -285,11 +338,16 @@ func _refresh() -> void:
 		_seats_list.add_child(l)
 
 	_settings_lbl.text = GameConfig.settings_summary()
+	if NetworkManager.table_open:
+		_settings_lbl.text = "Mode: %s  ·  Points only" % GameConfig.MODE_LABELS[GameConfig.mode_index()]
 	# Show the code to share (a same-Wi-Fi host table doesn't need one)
 	var show_code : bool = NetworkManager.table_code != "" and NetworkManager.table_code != NetworkManager.HOME_CODE
 	_code_box.visible = show_code
 	_code_label.text = NetworkManager.table_code
-	if NetworkManager.is_host():
+	_open_note.visible = NetworkManager.table_open
+	if NetworkManager.table_open:
+		_info_label.text = _open_info()
+	elif NetworkManager.is_host():
 		var ips := NetworkManager.local_ips()
 		_info_label.text = "You are hosting. Friends join with:  %s   (port %d)" % [
 			", ".join(ips) if not ips.is_empty() else "your IP", NetworkManager.DEFAULT_PORT]
@@ -297,8 +355,17 @@ func _refresh() -> void:
 		_info_label.text = "Share the code with your friends. You're the table leader — pick the settings and start when everyone's in."
 	else:
 		_info_label.text = "Connected! Waiting for %s to start the game..." % _leader_name()
-	if NetworkManager.can_manage():
+	if NetworkManager.table_open:
+		# Fixed settings; the leader can only skip the wait
+		_host_tools.visible = NetworkManager.can_manage()
+		for c in _host_tools.get_children():
+			c.visible = c == _start_btn
+		_start_btn.text = "Start now  ▶"
+	elif NetworkManager.can_manage():
 		_host_tools.show()
+		for c in _host_tools.get_children():
+			c.visible = true
+		_start_btn.text = "Start Game  ▶"
 		_seat_spin.set_value_no_signal(NetworkManager.seat_count)
 		_seat_spin.min_value = max(GameConfig.MIN_PLAYERS, NetworkManager.lobby.size())
 		_mode_opt.select(GameConfig.mode_index())

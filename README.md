@@ -207,6 +207,16 @@ then **Copy invite** and send it. Friends type the code and press **Join table**
 Each table has its own players, settings, game and CPUs, and closes itself when
 everyone leaves (up to 60 tables per server).
 
+**Quick Play (open tables):** press **Quick Play** to be seated with other
+people online. Open tables have fixed settings (Murder mode, points only — the
+money rate is always 0), 4 seats, and start on their own: 30 s after the first
+player sits down, or 4 s after the table fills. Empty seats get CPUs. If the
+game waits on one person for 75 s, a CPU replaces them. The next game starts
+25 s after each score sheet; new players can join in between.
+
+**Game log:** finished online games are saved on each player's device
+(History on the main menu) and deleted after 30 days.
+
 ### Same Wi-Fi with the apps (no tunnel needed)
 Install the Android APK (allow "install unknown apps") or the Mac/Windows app.
 One person presses **Host a table**; the others join with the address shown in

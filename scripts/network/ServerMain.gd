@@ -20,9 +20,12 @@ func _ready() -> void:
 func _status() -> void:
 	var playing := 0
 	var players := 0
+	var open := 0
 	for code in NetworkManager.tables:
 		var tb = NetworkManager.tables[code]
 		players += tb.lobby.size()
 		if tb.in_game:
 			playing += 1
-	print("[Server] %d tables (%d playing), %d players online" % [NetworkManager.tables.size(), playing, players])
+		if tb.open:
+			open += 1
+	print("[Server] %d tables (%d playing, %d open), %d players online" % [NetworkManager.tables.size(), playing, open, players])

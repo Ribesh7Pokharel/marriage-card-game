@@ -543,6 +543,15 @@ func _connect_signals() -> void:
 	GameState.state_synced.connect(_on_state_synced)
 	GameState.seat_became_cpu.connect(_on_seat_became_cpu)
 	NetworkManager.session_changed.connect(_show_session_totals)
+	NetworkManager.lobby_changed.connect(_update_play_again_button)
+	# Open tables: keep the "next game in Ns" countdown ticking
+	var countdown := Timer.new()
+	countdown.wait_time = 0.5
+	countdown.autostart = true
+	countdown.timeout.connect(func():
+		if win_panel.visible and NetworkManager.table_open:
+			_update_play_again_button())
+	add_child(countdown)
 
 func _connect_buttons() -> void:
 	btn_quit.pressed.connect(_on_quit)
@@ -795,7 +804,13 @@ func _show_session_totals() -> void:
 	_session_label.text = t
 
 func _update_play_again_button() -> void:
-	if NetworkManager.is_online() and NetworkManager.can_manage():
+	if NetworkManager.is_online() and NetworkManager.table_open:
+		var secs := NetworkManager.seconds_to_start()
+		btn_play_again.text = ("Next game in %ds — tap to start now" % secs) if secs > 0 else "Next game starting..."
+		btn_play_again.disabled = not NetworkManager.can_manage() or secs <= 0
+		if btn_play_again.disabled and secs > 0:
+			btn_play_again.text = "Next game in %ds  (Menu to leave)" % secs
+	elif NetworkManager.is_online() and NetworkManager.can_manage():
 		btn_play_again.text = "Play Again (everyone)"
 		btn_play_again.disabled = false
 	elif GameState.is_multiplayer:
